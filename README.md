@@ -5,9 +5,11 @@
 Paridhi combines a solar 4G camera on the plot, a monthly visit by a local field inspector, regular checks of the state
 land record, and a retained local advocate. The owner sees all of it in one dashboard.
 
-> **Status: early product.** The website, dashboard, API, Postgres storage, owner sign-in, signed evidence records and
-> tests are real code. Camera, land records and court work is still simulated. See
-> [what is real and what is simulated](#what-is-real-and-what-is-simulated).
+> **Status: pilot-ready software.** The website, dashboard, API, Postgres storage, owner sign-in, signed evidence records,
+> AI camera screening backend (per-device auth, R2/MinIO presigned uploads, Postgres job queue, outbox notifications,
+> 5-stage Python CV/ONNX/VLM screener, owner incident UI, staff triage/fleet/mask consoles) and automated tests are real
+> code. Live vendor keys, Mumbai cloud deployment, physical camera hardware, land-record portals and court filings await
+> pilot rollout. See [what is real and what is simulated](#what-is-real-and-what-is-simulated).
 
 The site has four parts:
 
@@ -15,6 +17,8 @@ The site has four parts:
 | :--- | :--- |
 | `/` | The public website: what Paridhi does, pricing, questions, and a "book a free plot check" form. |
 | `/demo` | The dashboard on three sample plots, open to everyone. Changes are kept in memory. |
+| `/verify` | Standalone client-side SHA-256 + Ed25519 evidence & dossier verifier (WebCrypto). |
+| `/share/:token` | Expiring, revocable read-only signed dossier view for external advocates. |
 | `/app` | Owner accounts: sign in or sign up, see your plots, add a plot. Needs a database. |
 | `/staff` | The staff console. Linked from nowhere, and shows "Page not found" to anyone who is not signed in as staff. |
 
@@ -52,7 +56,7 @@ Proposed pricing is ₹4,999 a month per plot. The unit economics and what they 
 | Plot requests | Real. The website form and an owner's "Add a plot" save a request to the `plot_requests` table. Without `DATABASE_URL`, website requests are still saved through the Supabase Data API, which may only add requests, never read them. Ops see them under **Requests** in the staff console. |
 | Staff console | Real. Ops staff add plots and assign people; inspectors record visits with geotagged photos; ops record land record checks and flag applications; advocates confirm caveat lodgings and resolve flags. See [Staff console](#staff-console). |
 | Land record checks | Recorded by staff after checking the portal by hand; there is no portal integration. In the demo, "Check now" on the owner view simulates one. Checks never clear an existing flag. |
-| Camera | **Simulated.** `services/device-simulator/device_simulator.py` plays the part of a camera. New plots start without a camera and are protected by inspections alone. |
+| Camera | **Software complete; hardware & cloud keys pending pilot.** Per-device auth (`/api/devices/*`), R2/MinIO presigned ingest + magic-byte checks, Postgres `FOR UPDATE SKIP LOCKED` job queue, 5-stage Python screener (`workers/screener/` — DPDP blackout masking, liveness, dual-timescale CV gate, ONNX detector, VLM contact sheet & failover), HTTP/FTPS relay (`workers/ingest-relay/`), RTSP sampler (`workers/stream-sampler/`), transactional outbox notifications, owner diff/incident UI, and staff triage/fleet/zone-mask/health consoles are implemented and tested. `services/device-simulator/device_simulator.py` simulates devices; live vendor keys, Mumbai cloud deployment, and physical solar cameras remain for pilot rollout. |
 | Evidence integrity | Real. Incidents and dossiers are hashed (SHA-256) and signed (Ed25519) by the server, and can be verified with the public key. See [docs/BSA2023_EVIDENCE_SPEC.md](docs/BSA2023_EVIDENCE_SPEC.md). |
 
 The plan for closing these gaps is in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -135,6 +139,16 @@ part of the demo.
 Photos are stored in Postgres for the pilot (resized to about 250 KB each). Move them to object storage as volume
 grows.
 
+### Live video screening bench (no Docker required)
+
+Test the full 5-stage screening pipeline (`Stage 0` liveness/occlusion → `DPDP` mask → `Stage 1` dual-timescale Lab chroma+edge CV → `Stage 2` ONNX detector → `Stage 3` Gemini `gemini-3.5-flash-lite` primary / Groq `qwen/qwen3.8-27b` fallback) with a 2-tier split (**Piece 1 Routine Logs** vs **Piece 2 Immediate Attention Alerts**) and **Piece 3 Property Health Report**:
+
+```bash
+python workers/screener/demo_bench.py --synthetic --serve --port 8765
+# or screen your own CCTV video, webcam, or RTSP stream:
+python workers/screener/demo_bench.py --source path/to/footage.mp4 --interval-sec 3
+```
+
 ### Simulating a camera incident
 
 ```bash
@@ -166,6 +180,11 @@ are available without sign-in on the sample plots under `/api/demo` (for example
 | `POST /api/properties/:id/incidents` | Camera incident. Requires the device token. Body: `type`, `description`, optional `snapshotSha256`, `capturedAt`. |
 | `GET /api/properties/:id/evidence` | Signed evidence records and their Merkle root. |
 | `GET /api/properties/:id/dossier` | A signed snapshot of everything on file for the plot. |
+| `GET /api/properties/:id/digest?cadence=daily\|weekly&ai=1` | Property Health Report separating routine logs from immediate alerts (optional Groq briefing). |
+| `POST /api/properties/:id/digest/send` | Owner: enqueue an immediate Property Health Report email via the outbox. |
+| `GET`, `POST`, `DELETE /api/properties/:id/members` | Primary owner: manage co-owner, family viewer, or POA delegates (read-only access). |
+| `GET`, `POST`, `DELETE /api/properties/:id/shares` | Primary owner: create/revoke expiring read-only signed dossier share links (`GET /api/shares/:token`). |
+| `GET /api/push/vapid-public-key` & `POST/DELETE /api/push/subscriptions` | RFC 8291/8292 Web Push VAPID browser subscriptions. |
 | `GET /api/evidence/public-key` | Public key for verifying signatures. |
 | `GET /api/staff/properties` | Plots the staff member can see, with owner email and assignments, plus the staff list. |
 | `POST /api/staff/properties` | Ops: add a plot for an existing owner account (four corner pegs, land record, team). |
@@ -198,13 +217,17 @@ moves to its own domain.
 ## Project layout
 
 ```
-shared/               Types and domain rules used by both the API and the web app
-services/             Express API, storage (memory and Postgres), sign-in checks, evidence signing,
-                      tests, seed and key scripts, device simulator
-web/                  React + Vite + Tailwind dashboard and sign-in screen
+shared/               Types, camera contracts, JSON schema validator and domain rules
+services/             Express API, camera store, R2 storage, notification outbox/adapters,
+                      control workers, tests, seed/key scripts, device simulator
+workers/screener/     5-stage Python screening worker (DPDP masking, liveness, CV gate, ONNX, VLM)
+workers/ingest-relay/ HTTP/FTPS vendor camera relay adapter
+workers/stream-sampler/ RTSP adaptive jittered frame sampler
+web/                  React + Vite + Tailwind owner dashboard and staff ops/triage consoles
 api/                  Vercel serverless entry
-supabase/migrations/  Database schema
-docs/                 Hardware, registry, evidence, roadmap and business notes
+infra/                Dockerfiles for API, screening worker and ingest relay
+supabase/migrations/  Database schema (core tables + camera screening, outbox & evidence chain)
+docs/                 Hardware, registry, evidence, ADRs, runbook, roadmap and business notes
 ```
 
 ## Legal notes

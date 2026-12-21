@@ -1,13 +1,14 @@
-import { useState } from 'react';
-import { CalendarClock, Camera, Check, ClipboardCheck, Quote, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarClock, Camera, Check, ClipboardCheck, History, Quote, X } from 'lucide-react';
 import { PHOTO_GEOFENCE_METERS, photoDistanceToPeg } from '@shared/domain';
-import type { InspectionPhoto, PropertyRecord } from '@shared/types';
+import type { InspectionPhoto, PropertyRecord, VisitHistoryEntry } from '@shared/types';
 import { InspectionPhotoModal } from '../components/InspectionPhotoModal';
 import { PhotoImage } from '../components/PhotoImage';
 import { formatDate, formatDateTime, formatMeters, formatRelative } from '../format';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Avatar, Card, EmptyState } from '../ui/Card';
+import { useOwnerApi } from './ownerApi';
 
 interface InspectionsTabProps {
   property: PropertyRecord;
@@ -30,11 +31,28 @@ function CheckRow({ ok, label, detail }: { ok: boolean; label: string; detail: s
 }
 
 export function InspectionsTab({ property, now, onRequestVisit }: InspectionsTabProps) {
+  const ownerApi = useOwnerApi();
   const [openPhoto, setOpenPhoto] = useState<InspectionPhoto | null>(null);
+  const [history, setHistory] = useState<VisitHistoryEntry[]>([]);
   const { inspection, location } = property;
   const visit = inspection.latestVisit;
   const pegs = location.boundaryPegs;
   const pending = inspection.onDemandRequest && new Date(inspection.onDemandRequest.targetVisitBy) > now ? inspection.onDemandRequest : null;
+
+  useEffect(() => {
+    let active = true;
+    ownerApi
+      .listVisits(property.id)
+      .then((list) => {
+        if (active) setHistory(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [ownerApi, property.id, visit?.id]);
+
+  const earlierVisits = history.filter((entry) => entry.visit.id !== visit?.id);
 
   const inside = (visit?.photos ?? []).filter((photo) => {
     const distance = photoDistanceToPeg(photo, pegs);
@@ -167,6 +185,25 @@ export function InspectionsTab({ property, now, onRequestVisit }: InspectionsTab
             <li>A photo of each peg, with the phone's location checked against the survey.</li>
           </ul>
         </Card>
+
+        {earlierVisits.length > 0 && (
+          <Card title="Earlier visits" description={`${earlierVisits.length} archived`} icon={<History className="w-5 h-5" />}>
+            <ul className="divide-y divide-line text-sm">
+              {earlierVisits.map((entry) => (
+                <li key={entry.id} className="py-2.5 first:pt-0 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-ink">{formatDate(entry.inspectedAt)}</span>
+                    <Badge tone={entry.visit.boundaryPegsIntact && !entry.visit.debrisFound ? 'ok' : 'warn'}>
+                      {entry.visit.boundaryPegsIntact && !entry.visit.debrisFound ? 'Passed' : 'Flagged'}
+                    </Badge>
+                  </div>
+                  <div className="text-xs text-muted">{entry.inspectorName} · {entry.visit.photos.length} photo(s)</div>
+                  {entry.visit.notes && <p className="text-xs text-ink-soft line-clamp-2">{entry.visit.notes}</p>}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
       </div>
 
       <InspectionPhotoModal

@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { MapPinned } from 'lucide-react';
 import { distanceMeters, polygonAreaAcres } from '@shared/domain';
-import type { BoundaryPeg, IndianState, PropertyRecord, StaffMember } from '@shared/types';
+import type { BoundaryPeg, IndianState, PlotRequest, PropertyRecord, StaffMember } from '@shared/types';
 import { api, errorMessage, type NewPlotInput } from '../api';
 import { Modal } from '../components/Modal';
 import { formatMeters } from '../format';
@@ -15,6 +15,7 @@ const PORTALS: Partial<Record<IndianState, { portalName: string; portalUrl: stri
   Karnataka: { portalName: 'Bhoomi (Karnataka land records)', portalUrl: 'https://landrecords.karnataka.gov.in', accountLabel: 'Khata' },
   Punjab: { portalName: 'Punjab Jamabandi land records', portalUrl: 'https://jamabandi.punjab.gov.in', accountLabel: 'Khewat' },
   Maharashtra: { portalName: 'Mahabhumi (Maharashtra land records)', portalUrl: 'https://bhulekh.mahabhumi.gov.in', accountLabel: '7/12 extract' },
+  'Tamil Nadu': { portalName: 'e-Services Patta / Chitta', portalUrl: 'https://eservices.tn.gov.in', accountLabel: 'Patta / Subdivision No.' },
   Gujarat: { portalName: 'AnyRoR (Gujarat land records)', portalUrl: 'https://anyror.gujarat.gov.in', accountLabel: 'Khata' }
 };
 
@@ -38,35 +39,40 @@ const CORNERS = ['NE', 'SE', 'SW', 'NW'];
 
 interface AddPlotModalProps {
   staff: StaffMember[];
+  initialRequest?: PlotRequest | null;
   onClose: () => void;
   onSaved: (property: PropertyRecord) => void;
 }
 
-export function AddPlotModal({ staff, onClose, onSaved }: AddPlotModalProps) {
+export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlotModalProps) {
+  const initialState: IndianState =
+    initialRequest && STATES.includes(initialRequest.state as IndianState)
+      ? (initialRequest.state as IndianState)
+      : 'Telangana';
   const [form, setForm] = useState({
-    ownerEmail: '',
-    ownerName: '',
+    ownerEmail: initialRequest?.email ?? '',
+    ownerName: initialRequest?.name ?? '',
     overseasCity: '',
-    overseasCountry: '',
+    overseasCountry: initialRequest?.country ?? '',
     timeZone: 'America/Los_Angeles',
-    phone: '',
-    name: '',
-    surveyNumber: '',
+    phone: initialRequest?.phone ?? '',
+    name: initialRequest?.village ? `${initialRequest.village} Plot` : '',
+    surveyNumber: initialRequest?.surveyNumber ?? '',
     plotSizeDisplay: '',
     valuationCrore: '',
-    village: '',
+    village: initialRequest?.village ?? '',
     mandalTaluk: '',
-    district: '',
-    state: 'Telangana' as IndianState,
+    district: initialRequest?.district ?? '',
+    state: initialState,
     cityNear: '',
     north: '',
     east: '',
     south: '',
     west: '',
-    ...PORTALS.Telangana!,
-    recordSurveyNumber: '',
+    ...(PORTALS[initialState] ?? { portalName: '', portalUrl: '', accountLabel: '' }),
+    recordSurveyNumber: initialRequest?.surveyNumber ?? '',
     accountNumber: '',
-    recordedOwner: '',
+    recordedOwner: initialRequest?.name ?? '',
     recordStatus: '',
     propertyTaxStatus: '',
     encumbranceStatus: '',

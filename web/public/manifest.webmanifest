@@ -1,0 +1,23 @@
+{
+  "name": "Paridhi",
+  "short_name": "Paridhi",
+  "description": "Protect your plot in India while you live abroad — cameras, inspections, land records, and legal cover.",
+  "start_url": "/staff",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f2e8",
+  "theme_color": "#eacf82",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react';
+import type { EnrichedCameraIncident } from '@shared/camera';
 import type { PlotRequest, PropertyRecord } from '@shared/types';
 import { api, errorMessage } from '../api';
 import { AddPlotModal } from './AddPlotModal';
@@ -53,6 +54,7 @@ export default function OwnerView({ account }: OwnerViewProps) {
   const demo = ownerApi.demo;
   const [properties, setProperties] = useState<PropertyRecord[] | null>(null);
   const [requests, setRequests] = useState<PlotRequest[]>([]);
+  const [incidentsByProperty, setIncidentsByProperty] = useState<Record<string, EnrichedCameraIncident[]>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [syncFailed, setSyncFailed] = useState(false);
@@ -72,6 +74,18 @@ export default function OwnerView({ account }: OwnerViewProps) {
       const [list, pending] = await Promise.all([ownerApi.listProperties(), demo ? [] : api.myPlotRequests()]);
       if (mutationVersion.current === versionAtStart) setProperties(list);
       setRequests(pending);
+      const incEntries = await Promise.all(
+        list.map(async (p) => {
+          try {
+            return [p.id, await ownerApi.listIncidents(p.id)] as const;
+          } catch {
+            return [p.id, []] as const;
+          }
+        })
+      );
+      if (mutationVersion.current === versionAtStart) {
+        setIncidentsByProperty(Object.fromEntries(incEntries));
+      }
       setLastSyncedAt(new Date());
       setSyncFailed(false);
       setLoadError(null);
@@ -82,7 +96,35 @@ export default function OwnerView({ account }: OwnerViewProps) {
   }, [ownerApi, demo]);
 
   useEffect(() => {
-    void refresh();
+    let active = true;
+    const versionAtStart = mutationVersion.current;
+    void (async () => {
+      try {
+        const [list, pending] = await Promise.all([ownerApi.listProperties(), demo ? [] : api.myPlotRequests()]);
+        if (!active) return;
+        if (mutationVersion.current === versionAtStart) setProperties(list);
+        setRequests(pending);
+        const incEntries = await Promise.all(
+          list.map(async (p) => {
+            try {
+              return [p.id, await ownerApi.listIncidents(p.id)] as const;
+            } catch {
+              return [p.id, []] as const;
+            }
+          })
+        );
+        if (active && mutationVersion.current === versionAtStart) {
+          setIncidentsByProperty(Object.fromEntries(incEntries));
+        }
+        setLastSyncedAt(new Date());
+        setSyncFailed(false);
+        setLoadError(null);
+      } catch (error) {
+        if (!active) return;
+        setSyncFailed(true);
+        setLoadError(errorMessage(error));
+      }
+    })();
     const poll = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
     }, POLL_INTERVAL_MS);
@@ -99,13 +141,14 @@ export default function OwnerView({ account }: OwnerViewProps) {
     window.addEventListener('hashchange', onHashChange);
     window.addEventListener('popstate', onPopState);
     return () => {
+      active = false;
       window.clearInterval(poll);
       window.clearInterval(clock);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('popstate', onPopState);
     };
-  }, [refresh]);
+  }, [ownerApi, demo, refresh]);
 
   const setTab = (next: OwnerTab) => {
     setTabState(next);
@@ -136,6 +179,10 @@ export default function OwnerView({ account }: OwnerViewProps) {
     setNow(new Date());
   };
 
+  const handleIncidentsChange = useCallback((propertyId: string, next: EnrichedCameraIncident[]) => {
+    setIncidentsByProperty((cur) => ({ ...cur, [propertyId]: next }));
+  }, []);
+
   if (!properties) {
     return loadError ? (
       <StatusScreen
@@ -157,7 +204,8 @@ export default function OwnerView({ account }: OwnerViewProps) {
   }
 
   const property = properties.find((p) => p.id === selectedId) ?? properties[0];
-  const summary = summarise(property, now);
+  const activeIncidents = incidentsByProperty[property.id] ?? [];
+  const summary = summarise(property, now, activeIncidents);
   const schedule = upcoming(property, now);
 
   const handleRequestInspection = async (notes: string) => {
@@ -306,7 +354,13 @@ export default function OwnerView({ account }: OwnerViewProps) {
                 onOpenCaveatDraft={() => openModal('caveat')}
               />
             )}
-            {tab === 'site' && <SiteTab property={property} now={now} />}
+            {tab === 'site' && (
+              <SiteTab
+                property={property}
+                now={now}
+                onIncidentsChange={(next) => handleIncidentsChange(property.id, next)}
+              />
+            )}
             {tab === 'inspections' && <InspectionsTab property={property} now={now} onRequestVisit={() => openModal('inspection')} />}
             {tab === 'land' && (
               <LandRecordTab

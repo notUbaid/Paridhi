@@ -1,0 +1,165 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: paridhi
+      POSTGRES_USER: paridhi
+      POSTGRES_PASSWORD: paridhi_local_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres-dev-init.sql:/docker-entrypoint-initdb.d/00000000000000_dev_init.sql:ro
+      - ./supabase/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paridhi"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: paridhi_local
+      MINIO_ROOT_PASSWORD: paridhi_local_secret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || curl -sf http://localhost:9000/minio/health/ready || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mc alias set local http://minio:9000 paridhi_local paridhi_local_secret &&
+        mc mb --ignore-existing local/${R2_BUCKET:-paridhi-media} &&
+        echo "MinIO bucket ready: ${R2_BUCKET:-paridhi-media}"
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.api
+    environment:
+      PORT: "4000"
+      DATABASE_URL: ${DATABASE_URL:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
+      PARIDHI_SIGNING_KEY: ${PARIDHI_SIGNING_KEY:-}
+      PARIDHI_DEVICE_TOKEN: ${PARIDHI_DEVICE_TOKEN:-}
+      R2_ENDPOINT: ${R2_ENDPOINT:-http://minio:9000}
+      R2_PUBLIC_ENDPOINT: ${R2_PUBLIC_ENDPOINT:-http://localhost:9000}
+      R2_BUCKET: ${R2_BUCKET:-paridhi-media}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-paridhi_local}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-paridhi_local_secret}
+      R2_REGION: ${R2_REGION:-auto}
+      R2_FORCE_PATH_STYLE: "true"
+      OPS_ALERT_EMAIL: ${OPS_ALERT_EMAIL:-}
+      OPS_WEBHOOK_SECRET: ${OPS_WEBHOOK_SECRET:-}
+      EMAIL_WEBHOOK_SECRET: ${EMAIL_WEBHOOK_SECRET:-}
+      PARIDHI_APP_URL: ${PARIDHI_APP_URL:-http://localhost:4000}
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  control-workers:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.api
+    command: ["npm", "run", "workers"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
+      PARIDHI_SIGNING_KEY: ${PARIDHI_SIGNING_KEY:-}
+      R2_ENDPOINT: ${R2_ENDPOINT:-http://minio:9000}
+      R2_PUBLIC_ENDPOINT: ${R2_PUBLIC_ENDPOINT:-http://localhost:9000}
+      R2_BUCKET: ${R2_BUCKET:-paridhi-media}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-paridhi_local}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-paridhi_local_secret}
+      R2_REGION: ${R2_REGION:-auto}
+      R2_FORCE_PATH_STYLE: "true"
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      NOTIFICATION_EMAIL_FROM: ${NOTIFICATION_EMAIL_FROM:-alerts@paridhi.local}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      MSG91_AUTH_KEY: ${MSG91_AUTH_KEY:-}
+      MSG91_SENDER_ID: ${MSG91_SENDER_ID:-}
+      MSG91_DLT_TEMPLATE_MAP: ${MSG91_DLT_TEMPLATE_MAP:-}
+      OPS_ALERT_EMAIL: ${OPS_ALERT_EMAIL:-}
+      OPS_WEBHOOK_URL: ${OPS_WEBHOOK_URL:-}
+      OPS_WEBHOOK_SECRET: ${OPS_WEBHOOK_SECRET:-}
+      ALLOW_PRIVATE_WEBHOOKS: ${ALLOW_PRIVATE_WEBHOOKS:-false}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_DIGEST_MODEL: ${GROQ_DIGEST_MODEL:-qwen/qwen3.8-27b}
+      PARIDHI_APP_URL: ${PARIDHI_APP_URL:-http://localhost:4000}
+      WORKER_HEALTH_PORT: "4010"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  screening-worker:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.screener
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-}
+      R2_ENDPOINT: ${R2_ENDPOINT:-http://minio:9000}
+      R2_BUCKET: ${R2_BUCKET:-paridhi-media}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-paridhi_local}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-paridhi_local_secret}
+      R2_REGION: ${R2_REGION:-auto}
+      R2_FORCE_PATH_STYLE: "true"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      VLM_PRIMARY_MODEL: ${VLM_PRIMARY_MODEL:-gemini-3.5-flash-lite}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      VLM_FALLBACK_MODEL: ${VLM_FALLBACK_MODEL:-qwen/qwen3.8-27b}
+      VLM_FALLBACK_BASE_URL: ${VLM_FALLBACK_BASE_URL:-https://api.groq.com/openai/v1}
+      GLOBAL_DAILY_VLM_SPEND_CAP_USD: ${GLOBAL_DAILY_VLM_SPEND_CAP_USD:-10.0}
+      ONNX_MODEL_PATH: ${ONNX_MODEL_PATH:-}
+      SCREENER_HEALTH_PORT: "4020"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  ingest-relay:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.relay
+    environment:
+      PARIDHI_API_URL: http://api:4000
+      RELAY_PORT: "4030"
+    ports:
+      - "4030:4030"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  miniodata:

@@ -16,29 +16,31 @@ interface PhotoImageProps {
  */
 export function PhotoImage({ propertyId, photo, alt, className }: PhotoImageProps) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const photoId = photo.url ? null : (photo.photoId ?? null);
+  const currentKey = photoId ? `${propertyId}:${photoId}` : null;
+  const failed = currentKey !== null && failedKey === currentKey;
 
   useEffect(() => {
-    if (!photoId) return;
+    if (!photoId || !currentKey) return;
     let cancelled = false;
     let created: string | null = null;
-    setFailed(false);
     api
       .photoBlob(propertyId, photoId)
       .then((blob) => {
         if (cancelled) return;
         created = URL.createObjectURL(blob);
         setObjectUrl(created);
+        setFailedKey((cur) => (cur === currentKey ? null : cur));
       })
       .catch(() => {
-        if (!cancelled) setFailed(true);
+        if (!cancelled) setFailedKey(currentKey);
       });
     return () => {
       cancelled = true;
       if (created) URL.revokeObjectURL(created);
     };
-  }, [propertyId, photoId]);
+  }, [propertyId, photoId, currentKey]);
 
   if (photo.url) return <img src={photo.url} alt={alt} className={className} />;
   if (failed) {

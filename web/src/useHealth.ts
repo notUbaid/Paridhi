@@ -17,8 +17,22 @@ export function useHealth() {
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let active = true;
+    void (async () => {
+      try {
+        const next = await api.health();
+        if (active) {
+          setHealth(next);
+          setError(null);
+        }
+      } catch (err) {
+        if (active) setError(errorMessage(err));
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return { health, error, retry: load };
 }

@@ -1,14 +1,21 @@
 import crypto from 'node:crypto';
 import type {
   ActivityEvent,
+  DocumentCategory,
+  DossierShareLink,
   EvidenceRecord,
   PlotRequest,
   PlotRequestInput,
+  PropertyDocument,
+  PropertyMember,
+  PropertyMemberRole,
   PropertyRecord,
+  RegistryCheckEntry,
   StaffMember,
   StaffProperty,
   StaffRole,
-  UploadedPhoto
+  UploadedPhoto,
+  VisitHistoryEntry
 } from '../../shared/types.js';
 import type { Database, Queryable } from './db.js';
 
@@ -87,11 +94,37 @@ export interface Store {
   addPhoto(photo: StoredPhoto, data: Buffer): Promise<void>;
   getPhoto(propertyId: string, photoId: string): Promise<{ meta: StoredPhoto; data: Buffer } | undefined>;
 
+  addDocument(doc: PropertyDocument): Promise<void>;
+  listDocuments(propertyId: string): Promise<PropertyDocument[]>;
+  getDocument(propertyId: string, docId: string): Promise<PropertyDocument | undefined>;
+  deleteDocument(propertyId: string, docId: string): Promise<boolean>;
+
+  addVisitHistory(entry: VisitHistoryEntry): Promise<void>;
+  listVisitHistory(propertyId: string, limit?: number): Promise<VisitHistoryEntry[]>;
+
+  addRegistryCheckHistory(entry: RegistryCheckEntry): Promise<void>;
+  listRegistryCheckHistory(propertyId: string, limit?: number): Promise<RegistryCheckEntry[]>;
+
+  // Co-owner / family delegates & expiring dossier share links (Track F9).
+  isPrimaryOwner(propertyId: string, userId: string): Promise<boolean>;
+  addPropertyMember(member: { propertyId: string; userId: string; email: string; role: PropertyMemberRole; addedBy: string | null }): Promise<PropertyMember>;
+  listPropertyMembers(propertyId: string): Promise<PropertyMember[]>;
+  removePropertyMember(propertyId: string, userId: string): Promise<boolean>;
+  createShareLink(link: { id: string; propertyId: string; tokenHash: string; label: string; createdBy: string | null; expiresAt: string }): Promise<DossierShareLink>;
+  listShareLinks(propertyId: string): Promise<DossierShareLink[]>;
+  revokeShareLink(propertyId: string, shareId: string, revokedAt: string): Promise<boolean>;
+  consumeShareLink(tokenHash: string, nowIso: string): Promise<DossierShareLink | undefined>;
+
   addPlotRequest(request: NewPlotRequest): Promise<PlotRequest>;
   /** Every request, newest first (ops). */
   listPlotRequests(): Promise<PlotRequest[]>;
   /** The requests a signed-in owner has made, newest first. */
   listPlotRequestsForUser(userId: string): Promise<PlotRequest[]>;
+  /** Updates ops workflow status/note/converted plot link on a plot request. */
+  updatePlotRequest(
+    id: string,
+    patch: Partial<Pick<PlotRequest, 'status' | 'opsNote' | 'convertedPropertyId'>>
+  ): Promise<PlotRequest | undefined>;
 
   /** Demo only: restore a property from sample data. */
   reset?(id: string): Promise<PropertyRecord | undefined>;
@@ -120,6 +153,11 @@ export class MemoryStore implements Store {
   private plotRequests: (PlotRequest & { userId: string | null })[] = [];
   private evidence = new Map<string, EvidenceRecord[]>();
   private photos = new Map<string, { meta: StoredPhoto; data: Buffer }>();
+  private documents = new Map<string, PropertyDocument[]>();
+  private visitHistory = new Map<string, VisitHistoryEntry[]>();
+  private registryHistory = new Map<string, RegistryCheckEntry[]>();
+  private members = new Map<string, PropertyMember[]>();
+  private shareLinks = new Map<string, (DossierShareLink & { tokenHash: string })[]>();
   private staff: StaffMember[];
   private readonly seed: MemorySeed;
 
@@ -140,7 +178,10 @@ export class MemoryStore implements Store {
       case 'all':
         return true;
       case 'owner':
-        return this.owners.get(id) === scope.userId;
+        return (
+          this.owners.get(id) === scope.userId ||
+          (this.members.get(id) ?? []).some((m) => m.userId === scope.userId)
+        );
       case 'inspector':
         return assigned?.inspectorUserId === scope.userId;
       case 'advocate':
@@ -244,6 +285,120 @@ export class MemoryStore implements Store {
     return photo && photo.meta.propertyId === propertyId ? photo : undefined;
   }
 
+  async addDocument(doc: PropertyDocument): Promise<void> {
+    const list = this.documents.get(doc.propertyId) ?? [];
+    this.documents.set(doc.propertyId, [doc, ...list]);
+  }
+
+  async listDocuments(propertyId: string): Promise<PropertyDocument[]> {
+    return (this.documents.get(propertyId) ?? []).map((d) => ({ ...d }));
+  }
+
+  async getDocument(propertyId: string, docId: string): Promise<PropertyDocument | undefined> {
+    const found = (this.documents.get(propertyId) ?? []).find((d) => d.id === docId);
+    return found ? { ...found } : undefined;
+  }
+
+  async deleteDocument(propertyId: string, docId: string): Promise<boolean> {
+    const list = this.documents.get(propertyId) ?? [];
+    const next = list.filter((d) => d.id !== docId);
+    if (next.length === list.length) return false;
+    this.documents.set(propertyId, next);
+    return true;
+  }
+
+  async addVisitHistory(entry: VisitHistoryEntry): Promise<void> {
+    const list = this.visitHistory.get(entry.propertyId) ?? [];
+    this.visitHistory.set(entry.propertyId, [structuredClone(entry), ...list]);
+  }
+
+  async listVisitHistory(propertyId: string, limit = 50): Promise<VisitHistoryEntry[]> {
+    return (this.visitHistory.get(propertyId) ?? []).slice(0, limit).map((v) => structuredClone(v));
+  }
+
+  async addRegistryCheckHistory(entry: RegistryCheckEntry): Promise<void> {
+    const list = this.registryHistory.get(entry.propertyId) ?? [];
+    this.registryHistory.set(entry.propertyId, [{ ...entry }, ...list]);
+  }
+
+  async listRegistryCheckHistory(propertyId: string, limit = 50): Promise<RegistryCheckEntry[]> {
+    return (this.registryHistory.get(propertyId) ?? []).slice(0, limit).map((r) => ({ ...r }));
+  }
+
+  async isPrimaryOwner(propertyId: string, userId: string): Promise<boolean> {
+    return this.owners.get(propertyId) === userId;
+  }
+
+  async addPropertyMember(member: { propertyId: string; userId: string; email: string; role: PropertyMemberRole; addedBy: string | null }): Promise<PropertyMember> {
+    const list = this.members.get(member.propertyId) ?? [];
+    const saved: PropertyMember = { ...member, email: member.email.toLowerCase(), createdAt: new Date().toISOString() };
+    const next = [...list.filter((m) => m.userId !== member.userId), saved];
+    this.members.set(member.propertyId, next);
+    return { ...saved };
+  }
+
+  async listPropertyMembers(propertyId: string): Promise<PropertyMember[]> {
+    return (this.members.get(propertyId) ?? []).map((m) => ({ ...m }));
+  }
+
+  async removePropertyMember(propertyId: string, userId: string): Promise<boolean> {
+    const list = this.members.get(propertyId) ?? [];
+    const next = list.filter((m) => m.userId !== userId);
+    if (next.length === list.length) return false;
+    this.members.set(propertyId, next);
+    return true;
+  }
+
+  async createShareLink(link: { id: string; propertyId: string; tokenHash: string; label: string; createdBy: string | null; expiresAt: string }): Promise<DossierShareLink> {
+    const saved = {
+      id: link.id,
+      propertyId: link.propertyId,
+      tokenHash: link.tokenHash,
+      label: link.label,
+      createdBy: link.createdBy,
+      expiresAt: link.expiresAt,
+      revokedAt: null,
+      viewCount: 0,
+      lastViewedAt: null,
+      createdAt: new Date().toISOString()
+    };
+    const list = this.shareLinks.get(link.propertyId) ?? [];
+    this.shareLinks.set(link.propertyId, [saved, ...list]);
+    const { tokenHash: _omit, ...pub } = saved;
+    void _omit;
+    return pub;
+  }
+
+  async listShareLinks(propertyId: string): Promise<DossierShareLink[]> {
+    return (this.shareLinks.get(propertyId) ?? []).map(({ tokenHash: _omit, ...pub }) => {
+      void _omit;
+      return { ...pub };
+    });
+  }
+
+  async revokeShareLink(propertyId: string, shareId: string, revokedAt: string): Promise<boolean> {
+    const list = this.shareLinks.get(propertyId) ?? [];
+    const found = list.find((s) => s.id === shareId);
+    if (!found || found.revokedAt) return false;
+    found.revokedAt = revokedAt;
+    return true;
+  }
+
+  async consumeShareLink(tokenHash: string, nowIso: string): Promise<DossierShareLink | undefined> {
+    const nowMs = Date.parse(nowIso);
+    for (const list of this.shareLinks.values()) {
+      const found = list.find((s) => s.tokenHash === tokenHash);
+      if (!found) continue;
+      if (found.revokedAt || Date.parse(found.expiresAt) <= nowMs) return undefined;
+      found.viewCount += 1;
+      found.lastViewedAt = nowIso;
+      const { tokenHash: _omit, ...pub } = found;
+      void _omit;
+      return { ...pub };
+    }
+    return undefined;
+  }
+
   async addPlotRequest(request: NewPlotRequest): Promise<PlotRequest> {
     const { userId, ...input } = request;
     const saved: PlotRequest = { ...input, id: crypto.randomUUID(), createdAt: new Date().toISOString(), status: 'new' };
@@ -257,6 +412,20 @@ export class MemoryStore implements Store {
 
   async listPlotRequestsForUser(userId: string): Promise<PlotRequest[]> {
     return this.plotRequests.filter((r) => r.userId === userId).map(({ userId: _userId, ...request }) => request);
+  }
+
+  async updatePlotRequest(
+    id: string,
+    patch: Partial<Pick<PlotRequest, 'status' | 'opsNote' | 'convertedPropertyId'>>
+  ): Promise<PlotRequest | undefined> {
+    const found = this.plotRequests.find((r) => r.id === id);
+    if (!found) return undefined;
+    if (patch.status !== undefined) found.status = patch.status;
+    if (patch.opsNote !== undefined) found.opsNote = patch.opsNote;
+    if (patch.convertedPropertyId !== undefined) found.convertedPropertyId = patch.convertedPropertyId;
+    found.updatedAt = new Date().toISOString();
+    const { userId: _userId, ...rest } = found;
+    return rest;
   }
 
   async reset(id: string): Promise<PropertyRecord | undefined> {
@@ -341,7 +510,10 @@ function scopeFilter(scope: Scope, index: number): { sql: string; params: unknow
     case 'all':
       return { sql: 'true', params: [] };
     case 'owner':
-      return { sql: `p.owner_id = $${index}::uuid`, params: [scope.userId] };
+      return {
+        sql: `(p.owner_id = $${index}::uuid or exists (select 1 from public.property_members pm where pm.property_id = p.id and pm.user_id = $${index}::uuid))`,
+        params: [scope.userId]
+      };
     case 'inspector':
       return { sql: `p.inspector_user_id = $${index}::uuid`, params: [scope.userId] };
     case 'advocate':
@@ -388,9 +560,12 @@ interface PlotRequestRow {
   village: string | null;
   survey_number: string | null;
   notes: string | null;
+  ops_note?: string | null;
+  converted_property_id?: string | null;
+  updated_at?: Date | string;
 }
 
-const PLOT_REQUEST_COLUMNS = `id, created_at, source, status, name, email, phone, country, state, district, village, survey_number, notes`;
+const PLOT_REQUEST_COLUMNS = `id, created_at, source, status, name, email, phone, country, state, district, village, survey_number, notes, ops_note, converted_property_id, updated_at`;
 
 const toPlotRequest = (row: PlotRequestRow): PlotRequest => ({
   id: row.id,
@@ -405,7 +580,10 @@ const toPlotRequest = (row: PlotRequestRow): PlotRequest => ({
   district: row.district,
   village: row.village,
   surveyNumber: row.survey_number,
-  notes: row.notes
+  notes: row.notes,
+  opsNote: row.ops_note ?? null,
+  convertedPropertyId: row.converted_property_id ?? null,
+  ...(row.updated_at ? { updatedAt: iso(row.updated_at) } : {})
 });
 
 const PHOTO_COLUMNS = `id, property_id, visit_id, peg_id, content_type, size_bytes, sha256, captured_at, lat, lng, uploaded_by, uploaded_at`;
@@ -644,6 +822,254 @@ export class PostgresStore implements Store {
     return { meta: toPhoto(rows[0]), data: Buffer.from(rows[0].bytes) };
   }
 
+  async addDocument(doc: PropertyDocument): Promise<void> {
+    await this.db.query(
+      `insert into public.property_documents
+         (id, property_id, category, title, storage_key, content_type, size_bytes, sha256, uploaded_by, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9::uuid, $10::timestamptz)`,
+      [doc.id, doc.propertyId, doc.category, doc.title, doc.storageKey, doc.contentType, doc.sizeBytes, doc.sha256, doc.uploadedBy, doc.createdAt]
+    );
+  }
+
+  async listDocuments(propertyId: string): Promise<PropertyDocument[]> {
+    const { rows } = await this.db.query<{
+      id: string; property_id: string; category: DocumentCategory; title: string; storage_key: string;
+      content_type: string; size_bytes: number; sha256: string; uploaded_by: string | null; created_at: Date | string;
+    }>(
+      `select id, property_id, category, title, storage_key, content_type, size_bytes, sha256, uploaded_by, created_at
+         from public.property_documents where property_id = $1 order by created_at desc, id desc`,
+      [propertyId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      propertyId: r.property_id,
+      category: r.category,
+      title: r.title,
+      storageKey: r.storage_key,
+      contentType: r.content_type,
+      sizeBytes: Number(r.size_bytes),
+      sha256: r.sha256,
+      uploadedBy: r.uploaded_by,
+      createdAt: iso(r.created_at)
+    }));
+  }
+
+  async getDocument(propertyId: string, docId: string): Promise<PropertyDocument | undefined> {
+    const { rows } = await this.db.query<{
+      id: string; property_id: string; category: DocumentCategory; title: string; storage_key: string;
+      content_type: string; size_bytes: number; sha256: string; uploaded_by: string | null; created_at: Date | string;
+    }>(
+      `select id, property_id, category, title, storage_key, content_type, size_bytes, sha256, uploaded_by, created_at
+         from public.property_documents where property_id = $1 and id = $2`,
+      [propertyId, docId]
+    );
+    const r = rows[0];
+    if (!r) return undefined;
+    return {
+      id: r.id,
+      propertyId: r.property_id,
+      category: r.category,
+      title: r.title,
+      storageKey: r.storage_key,
+      contentType: r.content_type,
+      sizeBytes: Number(r.size_bytes),
+      sha256: r.sha256,
+      uploadedBy: r.uploaded_by,
+      createdAt: iso(r.created_at)
+    };
+  }
+
+  async deleteDocument(propertyId: string, docId: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `delete from public.property_documents where property_id = $1 and id = $2 returning id`,
+      [propertyId, docId]
+    );
+    return rows.length > 0;
+  }
+
+  async addVisitHistory(entry: VisitHistoryEntry): Promise<void> {
+    await this.db.query(
+      `insert into public.inspection_visit_history
+         (id, property_id, inspected_at, inspector_name, record, evidence_record_id)
+       values ($1, $2, $3::timestamptz, $4, $5::jsonb, $6)
+       on conflict (id) do nothing`,
+      [entry.id, entry.propertyId, entry.inspectedAt, entry.inspectorName, JSON.stringify(entry.visit), entry.evidenceRecordId]
+    );
+  }
+
+  async listVisitHistory(propertyId: string, limit = 50): Promise<VisitHistoryEntry[]> {
+    const { rows } = await this.db.query<{
+      id: string; property_id: string; inspected_at: Date | string; inspector_name: string;
+      record: VisitHistoryEntry['visit']; evidence_record_id: string | null;
+    }>(
+      `select id, property_id, inspected_at, inspector_name, record, evidence_record_id
+         from public.inspection_visit_history
+        where property_id = $1 order by inspected_at desc, id desc limit $2`,
+      [propertyId, limit]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      propertyId: r.property_id,
+      inspectedAt: iso(r.inspected_at),
+      inspectorName: r.inspector_name,
+      visit: r.record,
+      evidenceRecordId: r.evidence_record_id
+    }));
+  }
+
+  async addRegistryCheckHistory(entry: RegistryCheckEntry): Promise<void> {
+    await this.db.query(
+      `insert into public.registry_check_history
+         (id, property_id, checked_at, checked_by, portal_name, note, ec_valid_until, proof_document_id)
+       values ($1, $2, $3::timestamptz, $4::uuid, $5, $6, $7::date, $8)`,
+      [entry.id, entry.propertyId, entry.checkedAt, entry.checkedBy, entry.portalName, entry.note, entry.ecValidUntil, entry.proofDocumentId]
+    );
+  }
+
+  async listRegistryCheckHistory(propertyId: string, limit = 50): Promise<RegistryCheckEntry[]> {
+    const { rows } = await this.db.query<{
+      id: string; property_id: string; checked_at: Date | string; checked_by: string | null;
+      portal_name: string; note: string; ec_valid_until: Date | string | null; proof_document_id: string | null;
+    }>(
+      `select id, property_id, checked_at, checked_by, portal_name, note, ec_valid_until, proof_document_id
+         from public.registry_check_history
+        where property_id = $1 order by checked_at desc, id desc limit $2`,
+      [propertyId, limit]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      propertyId: r.property_id,
+      checkedAt: iso(r.checked_at),
+      checkedBy: r.checked_by,
+      portalName: r.portal_name,
+      note: r.note,
+      ecValidUntil: r.ec_valid_until ? iso(r.ec_valid_until).slice(0, 10) : null,
+      proofDocumentId: r.proof_document_id
+    }));
+  }
+
+  async isPrimaryOwner(propertyId: string, userId: string): Promise<boolean> {
+    const { rows } = await this.db.query<{ ok: boolean }>(
+      `select exists(select 1 from public.properties where id = $1 and owner_id = $2::uuid) as ok`,
+      [propertyId, userId]
+    );
+    return Boolean(rows[0]?.ok);
+  }
+
+  async addPropertyMember(member: { propertyId: string; userId: string; email: string; role: PropertyMemberRole; addedBy: string | null }): Promise<PropertyMember> {
+    const { rows } = await this.db.query<{
+      property_id: string; user_id: string; email: string; role: PropertyMemberRole; added_by: string | null; created_at: Date | string;
+    }>(
+      `insert into public.property_members (property_id, user_id, email, role, added_by)
+       values ($1, $2::uuid, $3, $4, $5::uuid)
+       on conflict (property_id, user_id) do update set role = excluded.role, email = excluded.email
+       returning property_id, user_id, email, role, added_by, created_at`,
+      [member.propertyId, member.userId, member.email.toLowerCase(), member.role, member.addedBy]
+    );
+    const r = rows[0];
+    return { propertyId: r.property_id, userId: r.user_id, email: r.email, role: r.role, addedBy: r.added_by, createdAt: iso(r.created_at) };
+  }
+
+  async listPropertyMembers(propertyId: string): Promise<PropertyMember[]> {
+    const { rows } = await this.db.query<{
+      property_id: string; user_id: string; email: string; role: PropertyMemberRole; added_by: string | null; created_at: Date | string;
+    }>(
+      `select property_id, user_id, email, role, added_by, created_at
+         from public.property_members where property_id = $1 order by created_at asc`,
+      [propertyId]
+    );
+    return rows.map((r) => ({ propertyId: r.property_id, userId: r.user_id, email: r.email, role: r.role, addedBy: r.added_by, createdAt: iso(r.created_at) }));
+  }
+
+  async removePropertyMember(propertyId: string, userId: string): Promise<boolean> {
+    const { rows } = await this.db.query<{ user_id: string }>(
+      `delete from public.property_members where property_id = $1 and user_id = $2::uuid returning user_id`,
+      [propertyId, userId]
+    );
+    return rows.length > 0;
+  }
+
+  async createShareLink(link: { id: string; propertyId: string; tokenHash: string; label: string; createdBy: string | null; expiresAt: string }): Promise<DossierShareLink> {
+    const { rows } = await this.db.query<{
+      id: string; property_id: string; label: string; expires_at: Date | string; revoked_at: Date | string | null;
+      view_count: number; last_viewed_at: Date | string | null; created_at: Date | string;
+    }>(
+      `insert into public.dossier_share_links (id, property_id, token_hash, label, created_by, expires_at)
+       values ($1, $2, $3, $4, $5::uuid, $6::timestamptz)
+       returning id, property_id, label, expires_at, revoked_at, view_count, last_viewed_at, created_at`,
+      [link.id, link.propertyId, link.tokenHash, link.label, link.createdBy, link.expiresAt]
+    );
+    const r = rows[0];
+    return {
+      id: r.id,
+      propertyId: r.property_id,
+      label: r.label,
+      expiresAt: iso(r.expires_at),
+      revokedAt: r.revoked_at ? iso(r.revoked_at) : null,
+      viewCount: Number(r.view_count),
+      lastViewedAt: r.last_viewed_at ? iso(r.last_viewed_at) : null,
+      createdAt: iso(r.created_at)
+    };
+  }
+
+  async listShareLinks(propertyId: string): Promise<DossierShareLink[]> {
+    const { rows } = await this.db.query<{
+      id: string; property_id: string; label: string; expires_at: Date | string; revoked_at: Date | string | null;
+      view_count: number; last_viewed_at: Date | string | null; created_at: Date | string;
+    }>(
+      `select id, property_id, label, expires_at, revoked_at, view_count, last_viewed_at, created_at
+         from public.dossier_share_links where property_id = $1 order by created_at desc`,
+      [propertyId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      propertyId: r.property_id,
+      label: r.label,
+      expiresAt: iso(r.expires_at),
+      revokedAt: r.revoked_at ? iso(r.revoked_at) : null,
+      viewCount: Number(r.view_count),
+      lastViewedAt: r.last_viewed_at ? iso(r.last_viewed_at) : null,
+      createdAt: iso(r.created_at)
+    }));
+  }
+
+  async revokeShareLink(propertyId: string, shareId: string, revokedAt: string): Promise<boolean> {
+    const { rows } = await this.db.query<{ id: string }>(
+      `update public.dossier_share_links set revoked_at = $3::timestamptz
+        where property_id = $1 and id = $2 and revoked_at is null returning id`,
+      [propertyId, shareId, revokedAt]
+    );
+    return rows.length > 0;
+  }
+
+  async consumeShareLink(tokenHash: string, nowIso: string): Promise<DossierShareLink | undefined> {
+    const { rows } = await this.db.query<{
+      id: string; property_id: string; label: string; expires_at: Date | string; revoked_at: Date | string | null;
+      view_count: number; last_viewed_at: Date | string | null; created_at: Date | string;
+    }>(
+      `update public.dossier_share_links
+          set view_count = view_count + 1,
+              last_viewed_at = $2::timestamptz
+        where token_hash = $1
+          and revoked_at is null
+          and expires_at > $2::timestamptz
+       returning id, property_id, label, expires_at, revoked_at, view_count, last_viewed_at, created_at`,
+      [tokenHash, nowIso]
+    );
+    if (rows.length === 0) return undefined;
+    const r = rows[0];
+    return {
+      id: r.id,
+      propertyId: r.property_id,
+      label: r.label,
+      expiresAt: iso(r.expires_at),
+      revokedAt: r.revoked_at ? iso(r.revoked_at) : null,
+      viewCount: Number(r.view_count),
+      lastViewedAt: r.last_viewed_at ? iso(r.last_viewed_at) : null,
+      createdAt: iso(r.created_at)
+    };
+  }
+
   async addPlotRequest(request: NewPlotRequest): Promise<PlotRequest> {
     const { rows } = await this.db.query<PlotRequestRow>(
       `insert into public.plot_requests
@@ -680,6 +1106,32 @@ export class PostgresStore implements Store {
       [userId]
     );
     return rows.map(toPlotRequest);
+  }
+
+  async updatePlotRequest(
+    id: string,
+    patch: Partial<Pick<PlotRequest, 'status' | 'opsNote' | 'convertedPropertyId'>>
+  ): Promise<PlotRequest | undefined> {
+    const sets: string[] = ['updated_at = now()'];
+    const params: unknown[] = [];
+    if (patch.status !== undefined) {
+      params.push(patch.status);
+      sets.push(`status = $${params.length}`);
+    }
+    if (patch.opsNote !== undefined) {
+      params.push(patch.opsNote);
+      sets.push(`ops_note = $${params.length}`);
+    }
+    if (patch.convertedPropertyId !== undefined) {
+      params.push(patch.convertedPropertyId);
+      sets.push(`converted_property_id = $${params.length}`);
+    }
+    params.push(id);
+    const { rows } = await this.db.query<PlotRequestRow>(
+      `update public.plot_requests set ${sets.join(', ')} where id = $${params.length}::uuid returning ${PLOT_REQUEST_COLUMNS}`,
+      params
+    );
+    return rows[0] ? toPlotRequest(rows[0]) : undefined;
   }
 
   private async loadActivity(q: Queryable, propertyIds: string[]): Promise<Map<string, ActivityEvent[]>> {

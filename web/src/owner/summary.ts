@@ -1,3 +1,4 @@
+import type { CameraIncident } from '@shared/camera';
 import {
   REGISTRY_CHECK_STALE_DAYS,
   getCaveatStatus,
@@ -36,8 +37,8 @@ const DAY_MS = 86_400_000;
 const TONE_ORDER: Record<Tone, number> = { bad: 0, warn: 1, neutral: 2, ok: 3 };
 
 /** A plain-language answer to "is my land okay, and is there anything I should do?" */
-export function summarise(property: PropertyRecord, now: Date): PlotSummary {
-  const status = getPropertyStatus(getPropertyAlerts(property, now));
+export function summarise(property: PropertyRecord, now: Date, activeCameraIncidents: CameraIncident[] = []): PlotSummary {
+  const status = getPropertyStatus(getPropertyAlerts(property, now, activeCameraIncidents));
   const items: SummaryItem[] = [];
   const { inspection, revenue, legal, camera } = property;
   const visit = inspection.latestVisit;
@@ -148,8 +149,26 @@ export function summarise(property: PropertyRecord, now: Date): PlotSummary {
     });
   }
 
-  // Camera
-  if (camera) {
+  // Camera (prefer live screened incidents when available so Overview matches Site & Dossier).
+  const openCameraIncidents = activeCameraIncidents.filter(
+    (inc) => inc.status !== 'FALSE_POSITIVE' && inc.status !== 'AUTHORIZED' && inc.status !== 'RESOLVED'
+  );
+  if (openCameraIncidents.length > 0) {
+    const primary =
+      openCameraIncidents.find((i) => i.severity === 'CRITICAL' || (i.status === 'CONFIRMED' && i.severity === 'HIGH')) ??
+      openCameraIncidents[0];
+    const isUrgent =
+      (primary.status === 'CONFIRMED' && (primary.severity === 'HIGH' || primary.severity === 'CRITICAL')) ||
+      ((primary.incidentType === 'CAMERA_TAMPER' || primary.incidentType === 'HEARTBEAT_OFFLINE') && primary.severity === 'CRITICAL');
+    const extra = openCameraIncidents.length > 1 ? ` (${openCameraIncidents.length} active)` : '';
+    items.push({
+      area: 'camera',
+      tone: isUrgent ? 'bad' : 'warn',
+      title: `${primary.title}${extra}`,
+      detail: primary.summary,
+      action: { kind: 'tab', tab: 'site', label: 'Review alert' }
+    });
+  } else if (camera) {
     if (camera.changeDetected) {
       items.push({ area: 'camera', tone: 'warn', title: 'The camera spotted a change', detail: camera.changeNotes, action: { kind: 'tab', tab: 'site', label: 'See the camera' } });
     } else if (!camera.online) {

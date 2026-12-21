@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { AlertTriangle, FileCheck, Lock, Printer } from 'lucide-react';
+import { AlertTriangle, ExternalLink, FileCheck, FileSignature, Lock, Printer } from 'lucide-react';
 import { getCaveatStatus, isPhotoWithinGeofence, type PropertyAlert, type PropertyStatus } from '@shared/domain';
 import type { Dossier, PropertyRecord } from '@shared/types';
 import { errorMessage } from '../api';
@@ -7,6 +7,7 @@ import { useOwnerApi } from '../owner/ownerApi';
 import { buttonClass } from '../ui/Button';
 import { formatCrore, formatDate, formatDateTime } from '../format';
 import { Modal } from './Modal';
+import { Section63CertModal } from './Section63CertModal';
 import { StatusBadge } from '../ui/Badge';
 
 interface SignedDossierContent {
@@ -46,22 +47,24 @@ interface DossierModalProps {
 /** Shows exactly what the server signed: every section is read from the signed payload. */
 export function DossierModal({ property, now, open, onClose }: DossierModalProps) {
   const [state, setState] = useState<
-    { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; dossier: Dossier; content: SignedDossierContent }
+    { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; key: string; dossier: Dossier; content: SignedDossierContent }
   >({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  const [certOpen, setCertOpen] = useState(false);
+  const [copiedVerify, setCopiedVerify] = useState(false);
   const ownerApi = useOwnerApi();
   const propertyId = property.id;
   // Re-fetch when the property changes on the server (e.g. after an action), not on every render.
   const version = property.activity[0]?.id;
+  const reqKey = `${propertyId}:${version ?? ''}:${attempt}`;
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    setState({ kind: 'loading' });
     ownerApi
       .getDossier(propertyId)
       .then((dossier) => {
-        if (!cancelled) setState({ kind: 'ready', dossier, content: JSON.parse(dossier.payload) as SignedDossierContent });
+        if (!cancelled) setState({ kind: 'ready', key: reqKey, dossier, content: JSON.parse(dossier.payload) as SignedDossierContent });
       })
       .catch((error) => {
         if (!cancelled) setState({ kind: 'error', message: errorMessage(error) });
@@ -69,11 +72,12 @@ export function DossierModal({ property, now, open, onClose }: DossierModalProps
     return () => {
       cancelled = true;
     };
-  }, [open, ownerApi, propertyId, version, attempt]);
+  }, [open, ownerApi, propertyId, version, attempt, reqKey]);
 
-  const ready = state.kind === 'ready' ? state : null;
+  const ready = state.kind === 'ready' && state.key === reqKey ? state : null;
 
   return (
+    <>
     <Modal
       open={open}
       onClose={onClose}
@@ -83,7 +87,31 @@ export function DossierModal({ property, now, open, onClose }: DossierModalProps
       footer={
         <>
           <span className="text-sm text-muted font-mono truncate">{ready ? ready.dossier.id : ''}</span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (!ready) return;
+                void navigator.clipboard?.writeText(JSON.stringify(ready.dossier));
+                setCopiedVerify(true);
+                window.open('/verify', '_blank', 'noopener,noreferrer');
+                window.setTimeout(() => setCopiedVerify(false), 3000);
+              }}
+              disabled={!ready}
+              className={buttonClass('ghost', 'sm')}
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              {copiedVerify ? 'Copied — paste in /verify' : 'Verify independently'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCertOpen(true)}
+              disabled={!ready}
+              className={buttonClass('secondary', 'sm')}
+            >
+              <FileSignature className="w-3.5 h-3.5" />
+              §63 draft
+            </button>
             <button
               type="button"
               onClick={() => window.print()}
@@ -117,6 +145,10 @@ export function DossierModal({ property, now, open, onClose }: DossierModalProps
         {ready && <DossierBody dossier={ready.dossier} content={ready.content} now={now} />}
       </div>
     </Modal>
+    {ready && (
+      <Section63CertModal open={certOpen} onClose={() => setCertOpen(false)} dossier={ready.dossier} property={property} />
+    )}
+    </>
   );
 }
 
@@ -146,12 +178,15 @@ function DossierBody({ dossier, content, now }: { dossier: Dossier; content: Sig
 
       {content.alerts.length > 0 && (
         <ul className="space-y-1">
-          {content.alerts.map((alert) => (
-            <li key={alert.message} className="flex items-start gap-2 text-warn">
-              <AlertTriangle className="w-3.5 h-3.5 text-warn shrink-0 mt-0.5" />
-              {alert.message}
-            </li>
-          ))}
+          {content.alerts.map((alert) => {
+            const tone = alert.level === 'ACTION' ? 'text-bad' : 'text-warn';
+            return (
+              <li key={alert.message} className={`flex items-start gap-2 ${tone}`}>
+                <AlertTriangle className={`w-3.5 h-3.5 ${tone} shrink-0 mt-0.5`} />
+                {alert.message}
+              </li>
+            );
+          })}
         </ul>
       )}
 

@@ -32,3 +32,26 @@ jobs:
 
       - name: Build web app
         run: npm run build
+
+  screener:
+    name: Python screening pipeline & golden eval
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install screening worker dependencies
+        run: pip install -e "workers/screener[dev]"
+
+      - name: Run pytest (including cross-language schema parity)
+        run: pytest workers/screener/tests -v
+
+      - name: Run golden screening evaluation harness
+        run: python workers/screener/evals/run_eval.py
+
+      - name: Syntax-check Python relay, sampler, simulator, and tools
+        run: python -m py_compile workers/ingest-relay/relay.py workers/ingest-relay/ftps_adapter.py workers/stream-sampler/sampler.py services/device-simulator/device_simulator.py workers/screener/src/screener/worker.py workers/screener/evals/export_feedback.py workers/screener/demo_bench.py scripts/e2e_compose_smoke.py

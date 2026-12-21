@@ -2,7 +2,15 @@
  * Pure domain rules shared by the API and the web client, so both sides
  * always agree on caveat expiry, geofencing and property status.
  */
-import type { BoundaryPeg, GeoPoint, InspectionPhoto, LegalRetainer, PropertyRecord } from './types.js';
+import type {
+  CameraIncident,
+  CameraRecord,
+  IncidentStatus,
+  LightingRegime,
+  NormalizedPoint,
+  SamplingProfile
+} from './camera.js';
+import type { BoundaryPeg, GeoPoint, InspectionPhoto, LegalRetainer, PropertyRecord, StaffRole } from './types.js';
 
 const DAY_MS = 86_400_000;
 const EARTH_RADIUS_METERS = 6_371_000;
@@ -117,7 +125,11 @@ export interface PropertyAlert {
 export type PropertyStatus = 'ALL_CLEAR' | 'ATTENTION_NEEDED' | 'ACTION_REQUIRED';
 
 /** Everything on a property that needs the owner's attention, most serious first. */
-export function getPropertyAlerts(property: PropertyRecord, now: Date): PropertyAlert[] {
+export function getPropertyAlerts(
+  property: PropertyRecord,
+  now: Date,
+  activeCameraIncidents: CameraIncident[] = []
+): PropertyAlert[] {
   const alerts: PropertyAlert[] = [];
   const { revenue, camera, inspection, legal } = property;
   const visit = inspection.latestVisit;
@@ -133,7 +145,9 @@ export function getPropertyAlerts(property: PropertyRecord, now: Date): Property
   if (visit && !visit.boundaryPegsIntact) {
     alerts.push({ level: 'ACTION', area: 'INSPECTION', message: 'Inspector found boundary pegs disturbed' });
   }
-  if (camera?.changeDetected) {
+  // Include normalized camera incidents when supplied so status is never stale or falsely "All clear".
+  alerts.push(...deriveCameraIncidentAlerts(activeCameraIncidents));
+  if (camera?.changeDetected && activeCameraIncidents.length === 0) {
     alerts.push({ level: 'ATTENTION', area: 'CAMERA', message: 'Weekly camera comparison flagged a change on the plot' });
   }
   if (camera && !camera.online) {
@@ -213,4 +227,309 @@ export function polygonAreaAcres(pegs: BoundaryPeg[]): number {
     twiceArea += a.x * b.y - b.x * a.y;
   }
   return Math.abs(twiceArea) / 2 / SQUARE_METERS_PER_ACRE;
+}
+
+/* ---------- Camera screening, solar regime & incident rules ---------- */
+
+export const BATTERY_LOW_POWER_ENTER_PCT = 35;
+export const BATTERY_LOW_POWER_EXIT_PCT = 50;
+export const CLOCK_SKEW_WARN_MS = 5 * 60_000;
+export const BACKFILL_THRESHOLD_MS = 10 * 60_000;
+export const PRE_TAMPER_MOTION_WINDOW_MS = 5 * 60_000;
+
+/**
+ * Deterministic NOAA approximation of solar elevation angle in degrees at a lat/lng and UTC time.
+ * Zero external API calls; accurate within ~1 degree across India, ample for day/dusk/night banks.
+ */
+export function computeSolarElevationDeg(lat: number, lng: number, at: Date): number {
+  const rad = Math.PI / 180;
+  const startOfYear = Date.UTC(at.getUTCFullYear(), 0, 1);
+  const dayOfYear = Math.floor((at.getTime() - startOfYear) / DAY_MS) + 1;
+  const utcHours = at.getUTCHours() + at.getUTCMinutes() / 60 + at.getUTCSeconds() / 3600;
+  const gamma = ((2 * Math.PI) / 365) * (dayOfYear - 1 + (utcHours - 12) / 24);
+  const eqTimeMin =
+    229.18 *
+    (0.000075 +
+      0.001868 * Math.cos(gamma) -
+      0.032077 * Math.sin(gamma) -
+      0.014615 * Math.cos(2 * gamma) -
+      0.040849 * Math.sin(2 * gamma));
+  const declRad =
+    0.006918 -
+    0.399912 * Math.cos(gamma) +
+    0.070257 * Math.sin(gamma) -
+    0.006758 * Math.cos(2 * gamma) +
+    0.000907 * Math.sin(2 * gamma) -
+    0.002697 * Math.cos(3 * gamma) +
+    0.00148 * Math.sin(3 * gamma);
+  const trueSolarTimeMin = ((utcHours * 60 + eqTimeMin + 4 * lng) % 1440 + 1440) % 1440;
+  const hourAngleDeg = trueSolarTimeMin / 4 - 180;
+  const latRad = lat * rad;
+  const sinElev =
+    Math.sin(latRad) * Math.sin(declRad) +
+    Math.cos(latRad) * Math.cos(declRad) * Math.cos(hourAngleDeg * rad);
+  return Math.asin(Math.max(-1, Math.min(1, sinElev))) / rad;
+}
+
+/** Lighting regime bucket used to isolate reference baseline banks (never diff noon vs IR night). */
+export function getLightingRegime(lat: number, lng: number, at: Date): LightingRegime {
+  const elev = computeSolarElevationDeg(lat, lng, at);
+  if (elev < -4) return 'night_ir';
+  if (elev < 12) return 'dusk_dawn';
+  return 'day_clear';
+}
+
+/**
+ * Bounded stratified jitter delay in ms. Avoids fixed-period evasion and fleet thundering herds
+ * while guaranteeing a hard upper latency bound (unlike unbounded exponential Poisson delays).
+ */
+export function computeJitteredDelayMs(
+  profile: SamplingProfile,
+  regime: LightingRegime,
+  rng: () => number = Math.random,
+  overrides: {
+    dayProbeBaseSeconds?: number;
+    nightProbeBaseSeconds?: number;
+    lowPowerProbeBaseSeconds?: number;
+    jitterMinFactor?: number;
+    jitterMaxFactor?: number;
+  } = {}
+): number {
+  const isNight = regime === 'night_ir';
+  const baseSec =
+    profile === 'rtsp_continuous'
+      ? isNight
+        ? 6
+        : 3
+      : profile === 'low_power_monsoon'
+        ? isNight
+          ? 240
+          : (overrides.lowPowerProbeBaseSeconds ?? 120)
+        : profile === 'pir_only'
+          ? 600
+          : isNight
+            ? (overrides.nightProbeBaseSeconds ?? 90)
+            : (overrides.dayProbeBaseSeconds ?? 20);
+  const minF = overrides.jitterMinFactor ?? 0.6;
+  const maxF = overrides.jitterMaxFactor ?? 1.4;
+  const u = Math.max(0, Math.min(1, rng()));
+  const factor = minF + (maxF - minF) * u;
+  return Math.round(Math.max(1000, baseSec * factor * 1000));
+}
+
+/**
+ * Closed-loop sampling profile selector with hysteresis so a camera hovering around 35% battery
+ * does not flap between modes on every heartbeat.
+ */
+export function selectAdaptiveSamplingProfile(
+  camera: Pick<CameraRecord, 'samplingProfile' | 'batteryPct' | 'solarCharging'>
+): SamplingProfile {
+  if (camera.samplingProfile === 'rtsp_continuous' || camera.samplingProfile === 'pir_only') {
+    return camera.samplingProfile;
+  }
+  if (camera.batteryPct === null) return camera.samplingProfile;
+  if (camera.samplingProfile === 'low_power_monsoon') {
+    return camera.batteryPct >= BATTERY_LOW_POWER_EXIT_PCT || (camera.solarCharging && camera.batteryPct >= 45)
+      ? 'solar_adaptive'
+      : 'low_power_monsoon';
+  }
+  return camera.batteryPct < BATTERY_LOW_POWER_ENTER_PCT && !camera.solarCharging
+    ? 'low_power_monsoon'
+    : 'solar_adaptive';
+}
+
+/** Allowed state machine transitions for camera incidents. */
+export const INCIDENT_TRANSITIONS: Record<IncidentStatus, IncidentStatus[]> = {
+  DETECTED: ['SCREENING', 'OPEN', 'OPS_TRIAGE', 'CONFIRMED', 'FALSE_POSITIVE', 'AUTHORIZED'],
+  SCREENING: ['OPEN', 'OPS_TRIAGE', 'CONFIRMED', 'FALSE_POSITIVE', 'AUTHORIZED'],
+  OPEN: ['OPS_TRIAGE', 'CONFIRMED', 'FALSE_POSITIVE', 'AUTHORIZED', 'RESOLVED'],
+  OPS_TRIAGE: ['CONFIRMED', 'FALSE_POSITIVE', 'AUTHORIZED', 'INSPECTOR_DISPATCHED'],
+  CONFIRMED: ['INSPECTOR_DISPATCHED', 'RESOLVED', 'AUTHORIZED'],
+  INSPECTOR_DISPATCHED: ['RESOLVED'],
+  FALSE_POSITIVE: [],
+  AUTHORIZED: [],
+  RESOLVED: []
+};
+
+export type IncidentActorRole = StaffRole | 'system' | 'worker' | 'owner';
+
+export function canTransitionIncident(
+  from: IncidentStatus,
+  to: IncidentStatus,
+  actor: IncidentActorRole
+): boolean {
+  if (from === to) return false;
+  if (!INCIDENT_TRANSITIONS[from].includes(to)) return false;
+  if (actor === 'advocate') return false;
+  if (actor === 'owner') return to === 'AUTHORIZED' && (from === 'OPEN' || from === 'OPS_TRIAGE');
+  if (actor === 'inspector') return to === 'RESOLVED' && from === 'INSPECTOR_DISPATCHED';
+  return true;
+}
+
+/**
+ * Checks whether `now` falls inside a quiet-hours window (`HH:MM`–`HH:MM`) evaluated in the
+ * recipient's IANA time zone. Supports overnight spans such as 22:00 → 07:00.
+ */
+export function isWithinQuietHours(
+  timeZone: string,
+  quietStart: string | null,
+  quietEnd: string | null,
+  now: Date
+): boolean {
+  if (!quietStart || !quietEnd || quietStart === quietEnd) return false;
+  const parseMin = (hhmm: string): number | null => {
+    const match = /^(\d{2}):(\d{2})(?::\d{2})?$/.exec(hhmm.trim());
+    if (!match) return null;
+    const h = Number(match[1]);
+    const m = Number(match[2]);
+    if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+    return h * 60 + m;
+  };
+  const start = parseMin(quietStart);
+  const end = parseMin(quietEnd);
+  if (start === null || end === null) return false;
+
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(now);
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  const current = hour * 60 + minute;
+
+  if (start < end) return current >= start && current < end;
+  return current >= start || current < end;
+}
+
+/**
+ * Returns the exact next instant (ISO UTC) when `timeZone` exits the `[quietStart, quietEnd)` window.
+ * Walks forward in bounded steps (15 min then 1 min refinement) so DST transitions are always exact.
+ */
+export function nextQuietWindowEnd(
+  timeZone: string,
+  quietStart: string | null,
+  quietEnd: string | null,
+  now: Date
+): string {
+  if (!isWithinQuietHours(timeZone, quietStart, quietEnd, now)) return now.toISOString();
+  const baseMs = now.getTime();
+  // Walk forward in 15-minute coarse jumps up to 26 hours (covers DST fall-back).
+  for (let m = 15; m <= 26 * 60; m += 15) {
+    const candidate = new Date(baseMs + m * 60_000);
+    if (!isWithinQuietHours(timeZone, quietStart, quietEnd, candidate)) {
+      // Refine to the exact minute boundary inside the last 15-minute step.
+      for (let exact = Math.max(1, m - 14); exact <= m; exact++) {
+        const finer = new Date(baseMs + exact * 60_000);
+        if (!isWithinQuietHours(timeZone, quietStart, quietEnd, finer)) {
+          return finer.toISOString();
+        }
+      }
+      return candidate.toISOString();
+    }
+  }
+  return new Date(baseMs + 60 * 60_000).toISOString();
+}
+
+/** Reference land-record portals across Paridhi's current and expansion states (manual ops checks only). */
+export const STATE_PORTAL_DEFAULTS: Record<string, { portalName: string; portalUrl: string; accountLabel: string; notes: string }> = {
+  Telangana: {
+    portalName: 'Bhu Bharati',
+    portalUrl: 'https://bhubharati.telangana.gov.in',
+    accountLabel: 'Khata / Passbook No.',
+    notes: 'Replaced Dharani in April 2025.'
+  },
+  Karnataka: {
+    portalName: 'Bhoomi / E-Swathu',
+    portalUrl: 'https://landrecords.karnataka.gov.in',
+    accountLabel: 'e-Khata / Form 9-11B',
+    notes: 'Use E-Swathu (eswathu.karnataka.gov.in) for Gram Panchayat layouts.'
+  },
+  Punjab: {
+    portalName: 'Jamabandi',
+    portalUrl: 'https://jamabandi.punjab.gov.in',
+    accountLabel: 'Khewat / Khatauni',
+    notes: 'Cross-check GMADA estate office for Mohali allotted plots.'
+  },
+  Maharashtra: {
+    portalName: 'Mahabhumi (7/12 & e-Ferfar)',
+    portalUrl: 'https://bhulekh.mahabhumi.gov.in',
+    accountLabel: 'Gat / Survey No.',
+    notes: 'Check e-Ferfar for pending mutation entries.'
+  },
+  'Uttar Pradesh': {
+    portalName: 'UP Bhulekh',
+    portalUrl: 'https://upbhulekh.gov.in',
+    accountLabel: 'Gata / Khatauni No.',
+    notes: 'Manual check on Khatauni copy and pending mutation notices.'
+  },
+  'Tamil Nadu': {
+    portalName: 'e-Services Patta / Chitta',
+    portalUrl: 'https://eservices.tn.gov.in',
+    accountLabel: 'Patta / Subdivision No.',
+    notes: 'Pair with TNREGINET Encumbrance Certificate checks.'
+  }
+};
+
+/** Validates a normalized polygon (vertices in [0,1], >=3 points, non-degenerate area). */
+export function isValidNormalizedPolygon(points: unknown): points is NormalizedPoint[] {
+  if (!Array.isArray(points) || points.length < 3 || points.length > 32) return false;
+  for (const pt of points) {
+    if (
+      !Array.isArray(pt) ||
+      pt.length !== 2 ||
+      typeof pt[0] !== 'number' ||
+      typeof pt[1] !== 'number' ||
+      !Number.isFinite(pt[0]) ||
+      !Number.isFinite(pt[1]) ||
+      pt[0] < 0 ||
+      pt[0] > 1 ||
+      pt[1] < 0 ||
+      pt[1] > 1
+    ) {
+      return false;
+    }
+  }
+  let twiceArea = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [x1, y1] = points[i] as NormalizedPoint;
+    const [x2, y2] = points[(i + 1) % points.length] as NormalizedPoint;
+    twiceArea += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(twiceArea) / 2 >= 0.0005;
+}
+
+/** Ray-casting point-in-polygon check on normalized coordinates. */
+export function pointInPolygon(point: NormalizedPoint, polygon: NormalizedPoint[]): boolean {
+  const [px, py] = point;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [xi, yi] = polygon[i];
+    const [xj, yj] = polygon[j];
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/** Derives owner-facing alerts from active camera incidents without mutating stored property blobs. */
+export function deriveCameraIncidentAlerts(incidents: CameraIncident[]): PropertyAlert[] {
+  const alerts: PropertyAlert[] = [];
+  for (const incident of incidents) {
+    if (incident.status === 'FALSE_POSITIVE' || incident.status === 'AUTHORIZED' || incident.status === 'RESOLVED') {
+      continue;
+    }
+    const isAction =
+      incident.status === 'CONFIRMED' && (incident.severity === 'HIGH' || incident.severity === 'CRITICAL');
+    const isCriticalSabotage =
+      (incident.incidentType === 'CAMERA_TAMPER' || incident.incidentType === 'HEARTBEAT_OFFLINE') &&
+      incident.severity === 'CRITICAL';
+    alerts.push({
+      level: isAction || isCriticalSabotage ? 'ACTION' : 'ATTENTION',
+      area: 'CAMERA',
+      message: incident.title
+    });
+  }
+  return alerts;
 }

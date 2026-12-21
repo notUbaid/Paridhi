@@ -8,14 +8,10 @@ export function useInView<T extends Element>(
   ref: RefObject<T | null>,
   { once = true, rootMargin = '0px 0px -10% 0px', initial = false } = {}
 ) {
-  const [inView, setInView] = useState(initial);
+  const [inView, setInView] = useState(() => initial || typeof IntersectionObserver === 'undefined');
   useEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setInView(true);
-      return;
-    }
+    if (!el || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(
       ([entry]) => {
         setInView(entry.isIntersecting);
@@ -33,14 +29,11 @@ export function useInView<T extends Element>(
 export function CountUp({ value, prefix = '', duration = 1400 }: { value: number; prefix?: string; duration?: number }) {
   const ref = useRef<HTMLSpanElement>(null);
   const inView = useInView(ref);
-  const [shown, setShown] = useState(0);
+  const reduced = prefersReducedMotion();
+  const [shown, setShown] = useState(() => (reduced ? value : 0));
 
   useEffect(() => {
-    if (!inView) return;
-    if (prefersReducedMotion()) {
-      setShown(value);
-      return;
-    }
+    if (!inView || reduced) return;
     let frame = 0;
     const start = performance.now();
     const tick = (now: number) => {
@@ -51,7 +44,7 @@ export function CountUp({ value, prefix = '', duration = 1400 }: { value: number
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [inView, value, duration]);
+  }, [inView, reduced, value, duration]);
 
   const format = (n: number) => `${prefix}${n.toLocaleString('en-IN')}`;
   return (

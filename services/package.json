@@ -8,7 +8,8 @@
   "scripts": {
     "start": "tsx src/server.ts",
     "dev": "tsx watch src/server.ts",
-    "test": "tsx --test test/api.test.ts test/domain.test.ts test/evidence.test.ts test/postgres.test.ts test/staff.test.ts",
+    "workers": "tsx src/workers/workerMain.ts",
+    "test": "tsx --test test/api.test.ts test/domain.test.ts test/evidence.test.ts test/postgres.test.ts test/staff.test.ts test/cameras.test.ts test/digest.test.ts test/push_and_shares.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "keygen": "tsx scripts/generate-signing-key.ts",
     "db:seed": "tsx scripts/seed-database.ts",

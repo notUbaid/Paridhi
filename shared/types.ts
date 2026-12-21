@@ -192,7 +192,7 @@ export interface SignedRecord {
 export interface EvidenceRecord extends SignedRecord {
   id: string;
   propertyId: string;
-  kind: 'CAMERA_INCIDENT' | 'INSPECTION_VISIT';
+  kind: 'CAMERA_INCIDENT' | 'CAMERA_TAMPER' | 'HEARTBEAT_OFFLINE' | 'BASELINE_APPROVED' | 'INSPECTION_VISIT';
   receivedAt: string;
 }
 
@@ -221,6 +221,7 @@ export interface HealthResponse {
   /** Customer accounts are set up (a database and sign-in). */
   accounts: boolean;
   deviceIngestEnabled: boolean;
+  cameraScreeningEnabled?: boolean;
   signingKey: { keyId: string; ephemeral: boolean };
   auth: AuthInfo;
   contact: ContactInfo;
@@ -242,7 +243,7 @@ export interface PlotRequestInput {
   notes: string | null;
 }
 
-export type PlotRequestStatus = 'new' | 'contacted' | 'closed';
+export type PlotRequestStatus = 'new' | 'contacted' | 'surveyed' | 'converted' | 'closed';
 
 export interface PlotRequest extends PlotRequestInput {
   id: string;
@@ -250,6 +251,9 @@ export interface PlotRequest extends PlotRequestInput {
   /** "website" for the public form, "account" when a signed-in owner adds a plot. */
   source: 'website' | 'account';
   status: PlotRequestStatus;
+  opsNote?: string | null;
+  convertedPropertyId?: string | null;
+  updatedAt?: string;
 }
 
 /* ---------- Staff ---------- */
@@ -279,6 +283,7 @@ export interface StaffProperty {
   ownerEmail: string | null;
   inspectorUserId: string | null;
   advocateUserId: string | null;
+  activeCameraIncidents?: number;
 }
 
 export interface UploadedPhoto {
@@ -287,4 +292,71 @@ export interface UploadedPhoto {
   pegId: string;
   capturedAt: string;
   position: GeoPoint;
+}
+
+/* ---------- Document vault, visit history & registry history ---------- */
+
+export type DocumentCategory =
+  | 'sale_deed'
+  | 'encumbrance_certificate'
+  | 'land_record_extract'
+  | 'caveat_filing'
+  | 'poa'
+  | 'other';
+
+export interface PropertyDocument {
+  id: string;
+  propertyId: string;
+  category: DocumentCategory;
+  title: string;
+  storageKey: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  uploadedBy: string | null;
+  createdAt: string;
+}
+
+export interface VisitHistoryEntry {
+  id: string;
+  propertyId: string;
+  inspectedAt: string;
+  inspectorName: string;
+  visit: InspectionVisit;
+  evidenceRecordId: string | null;
+}
+
+export interface RegistryCheckEntry {
+  id: string;
+  propertyId: string;
+  checkedAt: string;
+  checkedBy: string | null;
+  portalName: string;
+  note: string;
+  ecValidUntil: string | null;
+  proofDocumentId: string | null;
+}
+
+/* ---------- Co-owner / family delegates & expiring dossier share links (F9) ---------- */
+
+export type PropertyMemberRole = 'co_owner' | 'family_viewer' | 'poa_holder';
+
+export interface PropertyMember {
+  propertyId: string;
+  userId: string;
+  email: string;
+  role: PropertyMemberRole;
+  addedBy: string | null;
+  createdAt: string;
+}
+
+export interface DossierShareLink {
+  id: string;
+  propertyId: string;
+  label: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  viewCount: number;
+  lastViewedAt: string | null;
+  createdAt: string;
 }

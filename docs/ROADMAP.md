@@ -23,8 +23,9 @@ Where the code stands and what to build next, in order.
   hashed on arrival and saved as signed evidence; ops record land record checks and flag applications; advocates
   confirm caveat lodgings and record outcomes. Plots can exist without a camera.
 - **Public website and lead capture.** A landing page at `/`, the sample-plot demo at `/demo`, owner accounts at
-  `/app` with self sign-up (and Google sign-in once enabled in Supabase), and plot requests from the website form and
-  from owners' accounts, listed for ops in the console. The staff console at `/staff` is hidden from everyone else.
+  `/app` (provisioned by ops in Supabase Auth, with optional Google sign-in once enabled), and plot requests from the
+  website form and from owners' accounts, listed for ops in the console. The staff console at `/staff` is hidden from
+  everyone else.
 
 ## Next
 

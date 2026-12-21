@@ -14,6 +14,7 @@
     "typecheck": "npm run typecheck -w services",
     "lint": "npm run lint -w web",
     "start": "npm start -w services",
+    "workers": "npm run workers -w services",
     "dev:api": "npm run dev -w services",
     "dev:web": "npm run dev -w web",
     "keygen": "npm run keygen -w services",

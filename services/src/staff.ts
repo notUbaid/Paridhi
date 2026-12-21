@@ -20,7 +20,9 @@ import type {
   UploadedPhoto,
   Viewer
 } from '../../shared/types.js';
+import type { CameraStore } from './cameraStore.js';
 import type { EvidenceSigner } from './evidence.js';
+import type { ObjectStorage } from './storage.js';
 import {
   HttpError,
   handle,
@@ -56,9 +58,12 @@ export function staffScopeOf(viewer: Viewer): Scope {
 
 interface StaffRouterDeps {
   store: Store;
+  cameraStore?: CameraStore | null;
+  storage?: ObjectStorage | null;
   signer: EvidenceSigner;
   now: () => Date;
   addActivity: AddActivity;
+  appBaseUrl?: string;
 }
 
 function isValidTimeZone(timeZone: string): boolean {
@@ -88,7 +93,7 @@ const slug = (text: string) =>
     .replace(/^-|-$/g, '')
     .slice(0, 40) || 'plot';
 
-export function createStaffRouter({ store, signer, now, addActivity }: StaffRouterDeps) {
+export function createStaffRouter({ store, cameraStore, storage, signer, now, addActivity, appBaseUrl = 'http://localhost:4000' }: StaffRouterDeps) {
   const router = express.Router();
 
   const viewerOf = (res: Response) => res.locals.viewer as Viewer;
@@ -130,7 +135,13 @@ export function createStaffRouter({ store, signer, now, addActivity }: StaffRout
     handle(async (_req, res) => {
       const viewer = viewerOf(res);
       const [properties, staff] = await Promise.all([store.listStaffProperties(staffScopeOf(viewer)), store.listStaff()]);
-      res.json({ properties, staff });
+      const counts = cameraStore
+        ? await cameraStore.countActiveIncidentsByProperty(properties.map((p) => p.property.id))
+        : {};
+      res.json({
+        properties: properties.map((sp) => ({ ...sp, activeCameraIncidents: counts[sp.property.id] ?? 0 })),
+        staff
+      });
     })
   );
 
@@ -327,6 +338,11 @@ export function createStaffRouter({ store, signer, now, addActivity }: StaffRout
         uploadedAt: current.toISOString()
       };
       await store.addPhoto(photo, data);
+      // Track F4: dual-write inspector photos to private R2/S3 evidence archive when configured.
+      if (storage?.kind === 's3') {
+        const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg';
+        await storage.put(`evidence/inspections/${property.id}/${photo.photoId}.${ext}`, data, contentType, { lock: true });
+      }
       const uploaded: UploadedPhoto = {
         photoId: photo.photoId,
         sha256: photo.sha256,
@@ -413,6 +429,16 @@ export function createStaffRouter({ store, signer, now, addActivity }: StaffRout
         });
         return record;
       });
+      if (property.inspection.latestVisit) {
+        await store.addVisitHistory({
+          id: property.inspection.latestVisit.id,
+          propertyId: property.id,
+          inspectedAt: property.inspection.latestVisit.inspectedAt,
+          inspectorName: property.inspection.latestVisit.inspectorName,
+          visit: property.inspection.latestVisit,
+          evidenceRecordId: evidence.id
+        });
+      }
       res.status(201).json({ property, evidence });
     })
   );
@@ -424,6 +450,9 @@ export function createStaffRouter({ store, signer, now, addActivity }: StaffRout
     handle(async (req, res) => {
       allow(res, 'ops');
       const note = readText(req.body, 'note');
+      const rawEc = readText(req.body, 'ecValidUntil', { max: 20 });
+      const ecValidUntil = rawEc ? readDate(rawEc, 'ecValidUntil').slice(0, 10) : null;
+      const proofDocumentId = readNullableId(req.body, 'proofDocumentId') ?? null;
       const { property } = await update(req, res, (p) => {
         const { revenue } = p;
         revenue.lastCheckedAt = now().toISOString();
@@ -438,6 +467,16 @@ export function createStaffRouter({ store, signer, now, addActivity }: StaffRout
             ` Checked by ${actorName(res)}.${note ? ` Note: ${note}` : ''}`,
           severity: open === 0 ? 'SUCCESS' : 'WARNING'
         });
+      });
+      await store.addRegistryCheckHistory({
+        id: `rchk-${crypto.randomUUID().slice(0, 12)}`,
+        propertyId: property.id,
+        checkedAt: property.revenue.lastCheckedAt!,
+        checkedBy: viewerOf(res).userId,
+        portalName: property.revenue.portalName,
+        note: note ?? 'Routine manual portal check completed.',
+        ecValidUntil,
+        proofDocumentId
       });
       res.json({ property });
     })
@@ -464,6 +503,26 @@ export function createStaffRouter({ store, signer, now, addActivity }: StaffRout
           severity: 'ALERT'
         });
       });
+      if (cameraStore) {
+        const ownerUserId = await store.findUserIdByEmail(property.owner.email);
+        const link = `${appBaseUrl.replace(/\/+$/, '')}/app?plot=${encodeURIComponent(property.id)}&tab=land`;
+        await cameraStore.enqueueOutbox({
+          incidentId: null,
+          propertyId: property.id,
+          recipientUserId: ownerUserId ?? null,
+          recipientAddress: property.owner.email,
+          channel: 'email',
+          templateKey: 'paridhi_mutation_flagged',
+          payload: {
+            subject: `[Paridhi · ACTION] Mutation application flagged on ${property.name}`,
+            summary: `${reference} (filed ${filedOn.slice(0, 10)}): ${description}`,
+            deepLinkUrl: link
+          },
+          dedupeKey: `mutation:${property.id}:${reference}`,
+          priority: 5,
+          nextAttemptAt: now().toISOString()
+        });
+      }
       res.status(201).json({ property });
     })
   );
@@ -520,6 +579,27 @@ export function createStaffRouter({ store, signer, now, addActivity }: StaffRout
     handle(async (_req, res) => {
       allow(res, 'ops');
       res.json({ requests: await store.listPlotRequests() });
+    })
+  );
+
+  router.patch(
+    '/plot-requests/:id',
+    handle(async (req, res) => {
+      allow(res, 'ops');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const patch: Parameters<Store['updatePlotRequest']>[1] = {};
+      if (body.status !== undefined) {
+        const status = requireText(body, 'status', 20);
+        if (!['new', 'contacted', 'surveyed', 'converted', 'closed'].includes(status)) {
+          throw new HttpError(400, '"status" must be new, contacted, surveyed, converted, or closed');
+        }
+        patch.status = status as 'new' | 'contacted' | 'surveyed' | 'converted' | 'closed';
+      }
+      if (body.opsNote !== undefined) patch.opsNote = readText(body, 'opsNote', { max: 1000 }) ?? null;
+      if (body.convertedPropertyId !== undefined) patch.convertedPropertyId = readNullableId(body, 'convertedPropertyId') ?? null;
+      const updated = await store.updatePlotRequest(String(req.params.id), patch);
+      if (!updated) throw new HttpError(404, 'Plot request not found');
+      res.json({ request: updated });
     })
   );
 

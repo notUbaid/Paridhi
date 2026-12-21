@@ -1,9 +1,11 @@
-import { ExternalLink, Landmark, OctagonAlert, RefreshCw } from 'lucide-react';
-import type { PropertyRecord } from '@shared/types';
+import { useEffect, useState } from 'react';
+import { ExternalLink, History, Landmark, OctagonAlert, RefreshCw } from 'lucide-react';
+import type { PropertyRecord, RegistryCheckEntry } from '@shared/types';
 import { formatDate, formatDateTime, formatRelative } from '../format';
 import { Badge } from '../ui/Badge';
 import { Button, buttonClass } from '../ui/Button';
 import { Card, KeyValueList } from '../ui/Card';
+import { useOwnerApi } from './ownerApi';
 
 interface LandRecordTabProps {
   property: PropertyRecord;
@@ -14,8 +16,23 @@ interface LandRecordTabProps {
 }
 
 export function LandRecordTab({ property, now, checking, onCheckNow }: LandRecordTabProps) {
+  const ownerApi = useOwnerApi();
+  const [checks, setChecks] = useState<RegistryCheckEntry[]>([]);
   const { revenue } = property;
   const flagged = revenue.flaggedMutations;
+
+  useEffect(() => {
+    let active = true;
+    ownerApi
+      .listRegistryChecks(property.id)
+      .then((list) => {
+        if (active) setChecks(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [ownerApi, property.id, revenue.lastCheckedAt]);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1fr] gap-6 items-start">
@@ -90,19 +107,40 @@ export function LandRecordTab({ property, now, checking, onCheckNow }: LandRecor
         </Card>
       </div>
 
-      <Card title="How we watch the record">
-        <div className="space-y-3 text-sm text-ink-soft">
-          <p>
-            Paridhi staff look up this plot on the state's land records portal every week and before each caveat
-            renewal, checking for any application to change the owner, split the plot or record a sale.
-          </p>
-          <p>
-            State portals don't send alerts, so a filing can appear between checks. Most applications have a notice
-            period, which is the window your advocate uses to object.
-          </p>
-          <p className="text-muted">Encumbrance details come from the Sub-Registrar's office, not the land records portal.</p>
-        </div>
-      </Card>
+      <div className="space-y-6">
+        <Card title="How we watch the record">
+          <div className="space-y-3 text-sm text-ink-soft">
+            <p>
+              Paridhi staff look up this plot on the state's land records portal every week and before each caveat
+              renewal, checking for any application to change the owner, split the plot or record a sale.
+            </p>
+            <p>
+              State portals don't send alerts, so a filing can appear between checks. Most applications have a notice
+              period, which is the window your advocate uses to object.
+            </p>
+            <p className="text-muted">Encumbrance details come from the Sub-Registrar's office, not the land records portal.</p>
+          </div>
+        </Card>
+
+        {checks.length > 0 && (
+          <Card title="Check history" description={`${checks.length} recorded`} icon={<History className="w-5 h-5" />}>
+            <ul className="divide-y divide-line text-sm">
+              {checks.map((c) => (
+                <li key={c.id} className="py-2.5 first:pt-0 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-ink">{formatDate(c.checkedAt)}</span>
+                    <span className="text-xs text-faint font-mono">{c.portalName}</span>
+                  </div>
+                  <p className="text-xs text-ink-soft">{c.note}</p>
+                  {c.ecValidUntil && (
+                    <div className="text-xs font-mono text-muted">EC valid until {c.ecValidUntil}</div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+      </div>
     </div>
   );
 }

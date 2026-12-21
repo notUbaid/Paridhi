@@ -25,15 +25,14 @@ function dayLabel(iso: string, now: Date): string {
 export function ActivityList({ events, now, grouped = true }: { events: ActivityEvent[]; now: Date; grouped?: boolean }) {
   if (events.length === 0) return <p className="text-sm text-muted">Nothing has happened yet.</p>;
 
-  let lastDay = '';
   return (
     <ol className="relative">
       {events.map((event, index) => {
         const Icon = ICONS[event.category];
         const tone = TONE[SEVERITY_TONE[event.severity]];
         const label = dayLabel(event.at, now);
-        const showDay = grouped && label !== lastDay;
-        lastDay = label;
+        const prevLabel = index > 0 ? dayLabel(events[index - 1].at, now) : '';
+        const showDay = grouped && label !== prevLabel;
         const isLast = index === events.length - 1;
         return (
           <li key={event.id}>

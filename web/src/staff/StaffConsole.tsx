@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AlertTriangle, ClipboardCheck, Inbox, Landmark, LogOut, Plus, RefreshCw, Scale, Search, UserCheck, Users } from 'lucide-react';
+import { Activity, AlertTriangle, Camera, ClipboardCheck, Inbox, Landmark, LogOut, Plus, RefreshCw, Scale, Search, ShieldAlert, UserCheck, Users } from 'lucide-react';
 import {
   getCaveatStatus,
   getPropertyAlerts,
   getPropertyStatus,
   type PropertyStatus
 } from '@shared/domain';
-import type { MutationEntry, PropertyRecord, StaffMember, StaffProperty, StaffRole, Viewer } from '@shared/types';
+import type { MutationEntry, PlotRequest, PropertyRecord, StaffMember, StaffProperty, StaffRole, Viewer } from '@shared/types';
 import { api, errorMessage } from '../api';
 import { Badge, StatusBadge } from '../ui/Badge';
 import { StatusScreen } from '../components/StatusScreen';
@@ -15,9 +15,12 @@ import type { Account } from '../session';
 import { formatDate, formatDateTime, formatRelative } from '../format';
 import { ConfirmCaveatModal, FlagMutationModal, RecordCheckModal, ResolveFlagModal } from './ActionModals';
 import { AddPlotModal } from './AddPlotModal';
+import { CameraFleetModal } from './CameraFleetModal';
+import { OpsHealthModal } from './OpsHealthModal';
 import { PlotRequestsModal } from './PlotRequestsModal';
 import { RecordVisitModal } from './RecordVisitModal';
 import { TeamModal } from './TeamModal';
+import { TriageQueueModal } from './TriageQueueModal';
 import { Button, buttonClass } from '../ui/Button';
 import { Card as UICard } from '../ui/Card';
 import { Menu, MenuItem } from '../ui/Menu';
@@ -27,9 +30,12 @@ const ROLE_LABEL: Record<StaffRole, string> = { ops: 'Ops', inspector: 'Inspecto
 const STATUS_ORDER: Record<PropertyStatus, number> = { ACTION_REQUIRED: 0, ATTENTION_NEEDED: 1, ALL_CLEAR: 2 };
 
 type ModalState =
-  | { kind: 'add' }
+  | { kind: 'add'; fromRequest?: PlotRequest }
   | { kind: 'team' }
   | { kind: 'requests' }
+  | { kind: 'triage' }
+  | { kind: 'cameras' }
+  | { kind: 'health' }
   | { kind: 'visit' }
   | { kind: 'check' }
   | { kind: 'flag' }
@@ -86,10 +92,25 @@ export default function StaffConsole({ viewer, account }: StaffConsoleProps) {
   }, []);
 
   useEffect(() => {
-    void load();
+    let active = true;
+    void (async () => {
+      try {
+        const res = await api.staff.list();
+        if (active) {
+          setData(res);
+          setLoadError(null);
+          setNow(new Date());
+        }
+      } catch (err) {
+        if (active) setLoadError(errorMessage(err));
+      }
+    })();
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const notify = (type: ToastNotification['type'], title: string, message: string) =>
     setToast({ id: crypto.randomUUID(), type, title, message });
@@ -121,6 +142,11 @@ export default function StaffConsole({ viewer, account }: StaffConsoleProps) {
       .sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.sp.property.name.localeCompare(b.sp.property.name));
   }, [data, query, now]);
 
+  const totalActiveIncidents = useMemo(
+    () => (data?.properties ?? []).reduce((sum, sp) => sum + (sp.activeCameraIncidents ?? 0), 0),
+    [data]
+  );
+
   if (loadError && !data) {
     return (
       <StatusScreen
@@ -145,6 +171,26 @@ export default function StaffConsole({ viewer, account }: StaffConsoleProps) {
           </span>
           <Badge>{ROLE_LABEL[role]}</Badge>
           <div className="ml-auto flex items-center gap-1 sm:gap-2">
+            {(role === 'ops' || role === 'inspector') && (
+              <Button variant="ghost" size="sm" onClick={() => setModal({ kind: 'triage' })} icon={<ShieldAlert className="w-4 h-4" />} title="Screening triage">
+                <span className="hidden sm:inline">Triage</span>
+                {totalActiveIncidents > 0 && (
+                  <span className="ml-1 inline-flex min-w-4 h-4 px-1 items-center justify-center rounded-full bg-bad text-surface text-[10px] font-mono">
+                    {totalActiveIncidents}
+                  </span>
+                )}
+              </Button>
+            )}
+            {(role === 'ops' || role === 'inspector') && (
+              <Button variant="ghost" size="sm" onClick={() => setModal({ kind: 'cameras' })} icon={<Camera className="w-4 h-4" />} title="Camera fleet">
+                <span className="hidden sm:inline">Cameras</span>
+              </Button>
+            )}
+            {can.team && (
+              <Button variant="ghost" size="sm" onClick={() => setModal({ kind: 'health' })} icon={<Activity className="w-4 h-4" />} title="Screening health">
+                <span className="hidden sm:inline">Health</span>
+              </Button>
+            )}
             {can.team && (
               <Button variant="ghost" size="sm" onClick={() => setModal({ kind: 'requests' })} icon={<Inbox className="w-4 h-4" />} title="Plot requests">
                 <span className="hidden sm:inline">Requests</span>
@@ -241,6 +287,11 @@ export default function StaffConsole({ viewer, account }: StaffConsoleProps) {
                     </div>
                     <div className="text-xs text-faint truncate">
                       Visit due {formatDate(sp.property.inspection.nextVisitDue)} · {sp.property.inspection.inspectorName}
+                      {(sp.activeCameraIncidents ?? 0) > 0 && (
+                        <span className="ml-1.5 text-warn font-medium">
+                          · {sp.activeCameraIncidents} camera alert{sp.activeCameraIncidents === 1 ? '' : 's'}
+                        </span>
+                      )}
                     </div>
                   </button>
                 </li>
@@ -257,6 +308,7 @@ export default function StaffConsole({ viewer, account }: StaffConsoleProps) {
             can={can}
             now={now}
             onOpen={setModal}
+            onNotify={notify}
             onAssigned={async (inspectorUserId, advocateUserId) => {
               await api.staff.assign(selected.property.id, inspectorUserId, advocateUserId);
               await load();
@@ -271,15 +323,29 @@ export default function StaffConsole({ viewer, account }: StaffConsoleProps) {
       {modal?.kind === 'add' && (
         <AddPlotModal
           staff={data.staff}
+          initialRequest={modal.fromRequest ?? null}
           onClose={() => setModal(null)}
           onSaved={(property) => {
+            if (modal.fromRequest) {
+              void api.staff
+                .updatePlotRequest(modal.fromRequest.id, { status: 'converted', convertedPropertyId: property.id })
+                .catch(() => undefined);
+            }
             void load().then(() => setSelectedId(property.id));
             notify('SUCCESS', 'Plot added', `${property.name} is now visible to its owner.`);
           }}
         />
       )}
       {modal?.kind === 'team' && <TeamModal viewer={viewer} onClose={() => setModal(null)} onChanged={() => void load()} />}
-      {modal?.kind === 'requests' && <PlotRequestsModal onClose={() => setModal(null)} />}
+      {modal?.kind === 'requests' && (
+        <PlotRequestsModal
+          onClose={() => setModal(null)}
+          onConvert={(request) => setModal({ kind: 'add', fromRequest: request })}
+        />
+      )}
+      {modal?.kind === 'triage' && <TriageQueueModal onClose={() => setModal(null)} onChanged={() => void load()} />}
+      {modal?.kind === 'cameras' && <CameraFleetModal properties={data.properties} isOps={role === 'ops'} onClose={() => setModal(null)} />}
+      {modal?.kind === 'health' && <OpsHealthModal onClose={() => setModal(null)} />}
       {selected && modal?.kind === 'visit' && (
         <RecordVisitModal
           property={selected.property}
@@ -373,15 +439,44 @@ interface PlotPanelProps {
   can: Permissions;
   now: Date;
   onOpen: (modal: ModalState) => void;
+  onNotify: (type: ToastNotification['type'], title: string, message: string) => void;
   onAssigned: (inspectorUserId: string | null, advocateUserId: string | null) => Promise<void>;
 }
 
-function PlotPanel({ sp, staff, can, now, onOpen, onAssigned }: PlotPanelProps) {
+function PlotPanel({ sp, staff, can, now, onOpen, onNotify, onAssigned }: PlotPanelProps) {
   const { property } = sp;
   const alerts = getPropertyAlerts(property, now);
   const visit = property.inspection.latestVisit;
   const caveat = getCaveatStatus(property.legal, now);
   const pending = property.inspection.onDemandRequest;
+  const [checkingIn, setCheckingIn] = useState(false);
+
+  const checkIn = async () => {
+    setCheckingIn(true);
+    try {
+      let coords: { lat?: number; lng?: number } = {};
+      if (navigator.geolocation) {
+        try {
+          const pos = await new Promise<GeolocationPosition>((resolve, reject) =>
+            navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 8_000 })
+          );
+          coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        } catch {
+          // Ops may check in without GPS; inspectors will be rejected by server geofence if missing.
+        }
+      }
+      const res = await api.staff.checkInAuthorizedWindow(property.id, {
+        reason: 'Scheduled field inspection check-in',
+        durationMinutes: 60,
+        ...coords
+      });
+      onNotify('SUCCESS', 'Alerts paused for 60 m', `Authorized window active until ${formatDateTime(res.window.endsAt)}.`);
+    } catch (err) {
+      onNotify('ERROR', 'Check-in failed', errorMessage(err));
+    } finally {
+      setCheckingIn(false);
+    }
+  };
 
   return (
     <div className="space-y-6 min-w-0">
@@ -422,7 +517,16 @@ function PlotPanel({ sp, staff, can, now, onOpen, onAssigned }: PlotPanelProps) 
         <Card
           title="Inspection"
           icon={<UserCheck className="w-4 h-4 text-muted" />}
-          action={can.visit && <ActionButton primary onClick={() => onOpen({ kind: 'visit' })}>Record a visit</ActionButton>}
+          action={
+            can.visit && (
+              <>
+                <Button size="sm" variant="secondary" disabled={checkingIn} onClick={() => void checkIn()}>
+                  {checkingIn ? 'Checking in…' : 'Check in (pause 60 m)'}
+                </Button>
+                <ActionButton primary onClick={() => onOpen({ kind: 'visit' })}>Record a visit</ActionButton>
+              </>
+            )
+          }
         >
           {pending && (
             <div className="rounded-lg border border-warn-line bg-warn-soft text-warn p-2">

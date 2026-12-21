@@ -5,6 +5,8 @@ import { formatDate, formatRelative } from '../format';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { Avatar, Card, EmptyState } from '../ui/Card';
+import { AccessAndSharesCard } from './AccessAndSharesCard';
+import { DocumentsCard } from './DocumentsCard';
 
 interface LegalTabProps {
   property: PropertyRecord;
@@ -122,6 +124,9 @@ export function LegalTab({ property, now, requesting, onRequestRenewal, onOpenDr
             </Button>
           </div>
         </Card>
+
+        <DocumentsCard property={property} />
+        <AccessAndSharesCard property={property} />
       </div>
     </div>
   );
