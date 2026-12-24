@@ -24,7 +24,7 @@ export default function AccountPage() {
     );
   }
   if (!health) return <StatusScreen message="Loading…" />;
-  if (!health.auth.required) return <AccountsNotOpen />;
+  if (!health.auth.required) return <AccountsNotOpen demo={health.demo} />;
 
   return (
     <Suspense fallback={<StatusScreen message="Loading sign-in…" />}>
@@ -61,7 +61,7 @@ function SignedIn({ account }: { account: Account }) {
   return <OwnerView account={account} />;
 }
 
-function AccountsNotOpen() {
+function AccountsNotOpen({ demo }: { demo: boolean }) {
   return (
     <div className="min-h-screen flex flex-col items-center justify-center gap-8 p-6 bg-paper text-center">
       <a href="/" aria-label="Paridhi home">
@@ -70,17 +70,19 @@ function AccountsNotOpen() {
       <div className="max-w-md">
         <h1 className="font-display text-title text-ink">Accounts open soon</h1>
         <p className="text-muted mt-2">
-          We're setting up owner accounts. In the meantime, book a free plot check and we'll get in touch, or look around
-          the demo.
+          We're setting up owner accounts. In the meantime, book a free plot check and we'll get in touch
+          {demo && ', or look around the demo'}.
         </p>
       </div>
       <div className="flex flex-wrap justify-center gap-2">
         <a href="/#book" className={buttonClass('brand')}>
           Book a free plot check
         </a>
-        <a href="/demo" className={buttonClass('secondary')}>
-          See the demo
-        </a>
+        {demo && (
+          <a href="/demo" className={buttonClass('secondary')}>
+            See the demo
+          </a>
+        )}
       </div>
     </div>
   );

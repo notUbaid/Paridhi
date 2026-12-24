@@ -7,6 +7,7 @@ import type { Account } from '../session';
 import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
 import { Wordmark } from '../ui/Wordmark';
+import { useSite } from '../useSite';
 
 interface MyPlotsStartProps {
   account: Account;
@@ -16,6 +17,7 @@ interface MyPlotsStartProps {
 
 /** A new account with no monitored plots yet: add the first one, or see the requests already sent. */
 export function MyPlotsStart({ account, requests, onRequested }: MyPlotsStartProps) {
+  const demoOpen = useSite()?.site.switches.demo;
   return (
     <div className="min-h-screen flex flex-col">
       <header className="bg-surface border-b border-line">
@@ -72,11 +74,17 @@ export function MyPlotsStart({ account, requests, onRequested }: MyPlotsStartPro
         </Card>
 
         <p className="text-small text-muted">
-          Signed in as {account.email}. Want to see what a monitored plot looks like?{' '}
-          <a href="/demo" className="text-ink underline underline-offset-2">
-            Open the demo
-          </a>
-          .
+          Signed in as {account.email}.
+          {demoOpen && (
+            <>
+              {' '}
+              Want to see what a monitored plot looks like?{' '}
+              <a href="/demo" className="text-ink underline underline-offset-2">
+                Open the demo
+              </a>
+              .
+            </>
+          )}
         </p>
       </main>
     </div>

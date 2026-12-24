@@ -9,9 +9,9 @@ interface StatusScreenProps {
   action?: { label: string; onClick: () => void; icon?: ReactNode };
 }
 
-/** The mark, its survey point pulsing: shown while something loads. */
+/** The mark, its ground pulsing: shown while something loads. */
 function Loader() {
-  return <LogoMark contours={4} pulse className="h-20 w-auto mx-auto mb-5" />;
+  return <LogoMark pulse className="h-20 w-auto mx-auto mb-5" />;
 }
 
 /** Full-page message for loading, errors and empty states. */

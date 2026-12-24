@@ -19,7 +19,8 @@
     "dev:web": "npm run dev -w web",
     "keygen": "npm run keygen -w services",
     "db:seed": "npm run db:seed -w services --",
-    "staff:add": "npm run staff:add -w services --"
+    "staff:add": "npm run staff:add -w services --",
+    "admin:setup": "npm run admin:setup -w services --"
   },
   "dependencies": {
     "express": "^4.21.2"

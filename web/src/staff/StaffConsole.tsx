@@ -164,7 +164,7 @@ export default function StaffConsole({ viewer, account }: StaffConsoleProps) {
     <div className="min-h-screen flex flex-col">
       <header className="bg-surface/95 backdrop-blur-sm border-b border-line sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center gap-3 sm:gap-5">
-          <Wordmark />
+          <Wordmark className="max-sm:h-[1.6rem]" />
           <div className="h-6 w-px bg-line hidden sm:block" aria-hidden />
           <span className="text-sm font-medium text-ink whitespace-nowrap">
             Staff<span className="hidden sm:inline"> console</span>

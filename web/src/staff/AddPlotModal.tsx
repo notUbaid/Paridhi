@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { MapPinned } from 'lucide-react';
 import { distanceMeters, polygonAreaAcres } from '@shared/domain';
 import type { BoundaryPeg, IndianState, PlotRequest, PropertyRecord, StaffMember } from '@shared/types';
-import { api, errorMessage, type NewPlotInput } from '../api';
+import { api, errorMessage, type NewPlotInput, type PlotEdit } from '../api';
 import { Modal } from '../components/Modal';
 import { formatMeters } from '../format';
 import { FormActions, FormError, FormSection, SelectField, TextField, daysFromNowIso } from '../ui/forms';
@@ -40,11 +40,45 @@ const CORNERS = ['NE', 'SE', 'SW', 'NW'];
 interface AddPlotModalProps {
   staff: StaffMember[];
   initialRequest?: PlotRequest | null;
+  /** Change this plot instead of adding one. */
+  editing?: { plot: PropertyRecord; ownerEmail: string | null; save: (details: PlotEdit) => Promise<PropertyRecord> };
   onClose: () => void;
   onSaved: (property: PropertyRecord) => void;
 }
 
-export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlotModalProps) {
+/** What the form starts with when it changes an existing plot. */
+const currentDetails = (plot: PropertyRecord, ownerEmail: string | null) => ({
+  ownerEmail: ownerEmail ?? plot.owner.email,
+  ownerName: plot.owner.name,
+  overseasCity: plot.owner.overseasCity,
+  overseasCountry: plot.owner.overseasCountry,
+  timeZone: plot.owner.timeZone,
+  phone: plot.owner.phone,
+  name: plot.name,
+  surveyNumber: plot.surveyNumber,
+  plotSizeDisplay: plot.plotSizeDisplay,
+  valuationCrore: plot.marketValuationINR ? String(plot.marketValuationINR / 10_000_000) : '',
+  village: plot.location.village,
+  mandalTaluk: plot.location.mandalTaluk,
+  district: plot.location.district,
+  state: plot.location.state,
+  cityNear: plot.location.cityNear,
+  ...plot.location.boundaries,
+  portalName: plot.revenue.portalName,
+  portalUrl: plot.revenue.portalUrl,
+  accountLabel: plot.revenue.accountLabel,
+  recordSurveyNumber: plot.revenue.surveyNumber,
+  accountNumber: plot.revenue.accountNumber,
+  recordedOwner: plot.revenue.recordedOwner,
+  recordStatus: plot.revenue.recordStatus,
+  propertyTaxStatus: plot.revenue.propertyTaxStatus,
+  encumbranceStatus: plot.revenue.encumbranceStatus,
+  courts: plot.legal.courts,
+  firstVisitDue: plot.inspection.nextVisitDue.slice(0, 10)
+});
+
+export function AddPlotModal({ staff, initialRequest, editing, onClose, onSaved }: AddPlotModalProps) {
+  const corners = editing?.plot.location.boundaryPegs.map((peg) => peg.corner) ?? CORNERS;
   const initialState: IndianState =
     initialRequest && STATES.includes(initialRequest.state as IndianState)
       ? (initialRequest.state as IndianState)
@@ -79,9 +113,12 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
     courts: '',
     inspectorUserId: '',
     advocateUserId: '',
-    firstVisitDue: daysFromNowIso(7)
+    firstVisitDue: daysFromNowIso(7),
+    ...(editing && currentDetails(editing.plot, editing.ownerEmail))
   });
-  const [pegs, setPegs] = useState(CORNERS.map(() => ({ lat: '', lng: '' })));
+  const [pegs, setPegs] = useState(
+    () => editing?.plot.location.boundaryPegs.map(({ position }) => ({ lat: String(position.lat), lng: String(position.lng) })) ?? CORNERS.map(() => ({ lat: '', lng: '' }))
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -96,7 +133,7 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
     if (pegs.some((peg) => peg.lat.trim() === '' || peg.lng.trim() === '') || values.some((v) => !Number.isFinite(v.lat) || !Number.isFinite(v.lng))) {
       return null;
     }
-    return values.map((position, i) => ({ id: `P${i + 1}`, corner: CORNERS[i], position }));
+    return values.map((position, i) => ({ id: `P${i + 1}`, corner: CORNERS[i] ?? '', position }));
   }, [pegs]);
 
   const inspectors = staff.filter((member) => member.role === 'inspector');
@@ -105,10 +142,10 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!parsedPegs) {
-      setError('Enter latitude and longitude for all four corner pegs.');
+      setError('Enter latitude and longitude for every corner peg.');
       return;
     }
-    const input: NewPlotInput = {
+    const details = {
       ownerEmail: form.ownerEmail.trim(),
       owner: {
         name: form.ownerName.trim(),
@@ -141,15 +178,22 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
         propertyTaxStatus: form.propertyTaxStatus.trim(),
         encumbranceStatus: form.encumbranceStatus.trim()
       },
-      legal: { courts: form.courts.trim() },
-      inspectorUserId: form.inspectorUserId || null,
-      advocateUserId: form.advocateUserId || null,
-      firstVisitDue: form.firstVisitDue
-    };
+      legal: { courts: form.courts.trim() }
+    } satisfies Omit<PlotEdit, 'nextVisitDue'>;
     setBusy(true);
     setError(null);
     try {
-      onSaved(await api.staff.createPlot(input));
+      if (editing) {
+        onSaved(await editing.save({ ...details, nextVisitDue: form.firstVisitDue }));
+      } else {
+        const input: NewPlotInput = {
+          ...details,
+          inspectorUserId: form.inspectorUserId || null,
+          advocateUserId: form.advocateUserId || null,
+          firstVisitDue: form.firstVisitDue
+        };
+        onSaved(await api.staff.createPlot(input));
+      }
       onClose();
     } catch (err) {
       setError(errorMessage(err));
@@ -159,11 +203,13 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
   };
 
   return (
-    <Modal open onClose={onClose} size="xl" icon={<MapPinned className="w-4 h-4 text-ink-soft shrink-0" />} title="Add a plot">
+    <Modal open onClose={onClose} size="xl" icon={<MapPinned className="w-4 h-4 text-ink-soft shrink-0" />} title={editing ? 'Edit this plot' : 'Add a plot'}>
       <form onSubmit={submit} className="p-5 space-y-5 text-sm">
         <FormSection title="Owner">
           <p className="text-small text-muted">
-            The owner needs an account first (Supabase Authentication, Users). They will see this plot when they sign in.
+            {editing
+              ? 'To hand the plot to someone else, enter the email of their account. They need to have signed up first.'
+              : 'The owner needs to create an account on the website first, with this email. They will see this plot when they sign in.'}
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <TextField label="Account email" type="email" required value={form.ownerEmail} onChange={set('ownerEmail')} />
@@ -172,7 +218,7 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
             <TextField label="City abroad" required value={form.overseasCity} onChange={set('overseasCity')} maxLength={120} />
             <TextField label="Country" required value={form.overseasCountry} onChange={set('overseasCountry')} maxLength={120} />
             <SelectField label="Time zone" required value={form.timeZone} onChange={set('timeZone')}>
-              {TIME_ZONES.map((zone) => (
+              {[...new Set([form.timeZone, ...TIME_ZONES])].map((zone) => (
                 <option key={zone} value={zone}>
                   {zone}
                 </option>
@@ -207,8 +253,8 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
           <div className="space-y-1.5">
             <div className="text-small font-medium text-ink-soft">Corner pegs (from the survey), clockwise from north-east</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {CORNERS.map((corner, i) => (
-                <div key={corner} className="flex items-end gap-2">
+              {corners.map((corner, i) => (
+                <div key={i} className="flex items-end gap-2">
                   <span className="text-small font-mono text-muted w-14 pb-2">
                     P{i + 1} {corner}
                   </span>
@@ -235,7 +281,7 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
               <p className="text-small text-muted font-mono">
                 Area {polygonAreaAcres(parsedPegs).toFixed(3)} acres · sides{' '}
                 {parsedPegs
-                  .map((peg, i) => formatMeters(distanceMeters(peg.position, parsedPegs[(i + 1) % 4].position)))
+                  .map((peg, i) => formatMeters(distanceMeters(peg.position, parsedPegs[(i + 1) % parsedPegs.length].position)))
                   .join(', ')}
               </p>
             )}
@@ -262,31 +308,35 @@ export function AddPlotModal({ staff, initialRequest, onClose, onSaved }: AddPlo
           </div>
         </FormSection>
 
-        <FormSection title="Team">
+        <FormSection title={editing ? 'Court and visits' : 'Team'}>
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <SelectField label="Inspector" value={form.inspectorUserId} onChange={set('inspectorUserId')}>
-              <option value="">Not assigned</option>
-              {inspectors.map((member) => (
-                <option key={member.userId} value={member.userId}>
-                  {member.displayName}
-                </option>
-              ))}
-            </SelectField>
-            <SelectField label="Advocate" value={form.advocateUserId} onChange={set('advocateUserId')}>
-              <option value="">Not assigned</option>
-              {advocates.map((member) => (
-                <option key={member.userId} value={member.userId}>
-                  {member.displayName}
-                </option>
-              ))}
-            </SelectField>
-            <TextField label="Courts with jurisdiction" value={form.courts} onChange={set('courts')} maxLength={200} />
-            <TextField label="First visit due" type="date" required value={form.firstVisitDue} onChange={set('firstVisitDue')} />
+            {!editing && (
+              <>
+                <SelectField label="Inspector" value={form.inspectorUserId} onChange={set('inspectorUserId')}>
+                  <option value="">Not assigned</option>
+                  {inspectors.map((member) => (
+                    <option key={member.userId} value={member.userId}>
+                      {member.displayName}
+                    </option>
+                  ))}
+                </SelectField>
+                <SelectField label="Advocate" value={form.advocateUserId} onChange={set('advocateUserId')}>
+                  <option value="">Not assigned</option>
+                  {advocates.map((member) => (
+                    <option key={member.userId} value={member.userId}>
+                      {member.displayName}
+                    </option>
+                  ))}
+                </SelectField>
+              </>
+            )}
+            <TextField label="Courts with jurisdiction" value={form.courts} onChange={set('courts')} maxLength={200} className={editing ? 'sm:col-span-2' : ''} />
+            <TextField label={editing ? 'Next visit due' : 'First visit due'} type="date" required value={form.firstVisitDue} onChange={set('firstVisitDue')} />
           </div>
         </FormSection>
 
         <FormError message={error} />
-        <FormActions busy={busy} submitLabel="Add plot" onCancel={onClose} />
+        <FormActions busy={busy} submitLabel={editing ? 'Save changes' : 'Add plot'} onCancel={onClose} />
       </form>
     </Modal>
   );

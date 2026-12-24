@@ -93,7 +93,7 @@ export function DocumentsCard({ property }: { property: PropertyRecord }) {
   };
 
   return (
-    <Card title="Document vault" description="Sale deeds, EC, Patta/RTC & caveat copies" icon={<FolderLock className="w-5 h-5" />}>
+    <Card title="Documents" description="Sale deeds, encumbrance certificates, land records and caveat copies" icon={<FolderLock className="w-5 h-5" />}>
       <div className="space-y-4 text-sm">
         <FormError message={error} />
         {ownerApi.demo ? (

@@ -27,13 +27,18 @@ Run `npm run dev:api` and `npm run dev:web` together for hot reload on http://lo
    Tabs, Menu, form fields) rather than raw colours. Headings use the display serif (Fraunces), interface text IBM Plex
    Sans at 14–15 px, and mono only for IDs and hashes. Status colours are for status only: green clear, ochre
    attention, brick action. No glows, neon or dark backgrounds.
-   The logo is the Landprint mark, a "p" drawn as contour lines with a survey point: use `LogoMark` and `Wordmark` in
-   `web/src/ui/` rather than images. Four contours at large sizes, two for icons and anything small. Its terrain lines
-   (`TerrainLines`) are the background texture.
+   The logo is the walled plot, a piece of land with a boundary wall that forms the letter P: use `LogoMark` and
+   `Wordmark` in `web/src/ui/` rather than images. The files in `assets/logo/` are for use outside the site.
+   Terrain lines (`TerrainLines`) are the background texture.
    Write for owners in plain words: say what was checked, what it means, and what they can do.
 6. **Motion.** Use the animation utilities in `web/src/index.css` (`fade-up`, `draw`, `pop`, `reveal`, `scroll-draw`).
    Scroll reveals are tied to the scroll position so content is never left blank, and everything stops for people who
    prefer reduced motion. Keep app motion short (under 0.5 s); longer motion belongs on the website.
+
+7. **Website text lives in `shared/site.ts`.** The admin panel edits it, so new text on the public site goes there, with
+   a field in `web/src/admin/websiteFields.ts`. `/preview` is the website inside the panel's editor.
+8. **Anything staff can change, the admin panel should change too.** It reuses the staff and owner routes under
+   `/api/admin/`. Never put the panel's address or login in code, commits, issues or screenshots.
 
 ## Where help is welcome
 

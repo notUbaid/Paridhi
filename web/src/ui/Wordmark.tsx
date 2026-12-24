@@ -1,19 +1,51 @@
-import { LogoMark } from './LogoMark';
+import { MarkShapes } from './LogoMark';
+
+/*
+ * The paridhi lockup: the walled-plot mark and lettering drawn for this name. The dots on the i's
+ * are small plots, and the tops of d and h are cut at the mark's angle.
+ */
+const WIDTH = 4225.8;
+const HEIGHT = 1095.6;
+
+const LETTERS =
+  'M40 570C40 417.79 143.64 310 290 310C436.36 310 540 417.79 540 570C540 722.21 436.36 830 290 830C143.64 830 40 722.21 40 570Z' +
+  'M148 570C148 660.16 201.48 724 277 724C352.52 724 406 660.16 406 570C406 479.84 352.52 416 277 416C201.48 416 148 479.84 148 570Z' +
+  'M0 320L132 320L132 1056L0 979.79Z' +
+  'M582 570C582 417.79 685.64 310 832 310C978.36 310 1082 417.79 1082 570C1082 722.21 978.36 830 832 830C685.64 830 582 722.21 582 570Z' +
+  'M716 570C716 660.16 769.48 724 845 724C920.52 724 974 660.16 974 570C974 479.84 920.52 416 845 416C769.48 416 716 479.84 716 570Z' +
+  'M990 320L1122 320L1122 820L990 820ZM1218 320L1350 320L1350 820L1218 820Z' +
+  'M1284 590C1310.4 394 1386 310 1506 310C1518 310 1528 311 1536 313L1536 437C1526 434 1512 433 1496 433C1408 433 1350 520 1350 650L1284 650Z' +
+  'M1606 320L1738 320L1738 820L1606 820Z' +
+  'M1806 570C1806 417.79 1909.64 310 2056 310C2202.36 310 2306 417.79 2306 570C2306 722.21 2202.36 830 2056 830C1909.64 830 1806 722.21 1806 570Z' +
+  'M1940 570C1940 660.16 1993.48 724 2069 724C2144.52 724 2198 660.16 2198 570C2198 479.84 2144.52 416 2069 416C1993.48 416 1940 479.84 1940 570Z' +
+  'M2214 136.21L2346 60L2346 820L2214 820ZM2442 60L2574 136.21L2574 820L2442 820Z' +
+  'M2508 560C2523.84 405 2587.92 310 2697.36 310C2821.76 310 2898 388.2 2898 540L2898 820L2766 820L2766 548C2766 463.12 2732.54 420 2685.36 420C2606.16 420 2574 485.12 2574 586L2508 586Z' +
+  'M2994 320L3126 320L3126 820L2994 820Z';
+
+const DOTS = 'M1672 130.53L1772 188.26L1672 246L1572 188.26ZM3060 130.53L3160 188.26L3060 246L2960 188.26Z';
 
 const SIZES = {
-  sm: { text: 'text-lg', contours: 2 },
-  md: { text: 'text-2xl', contours: 2 },
-  lg: { text: 'text-3xl', contours: 2 },
-  xl: { text: 'text-[clamp(3.5rem,11vw,7.5rem)]', contours: 4 }
+  sm: 'h-7',
+  md: 'h-[clamp(1.6rem,8.4vw,2.125rem)] sm:h-10',
+  lg: 'h-12',
+  xl: 'h-auto w-[clamp(14rem,46vw,34rem)]'
 } as const;
 
-/** The paridhi lockup: the Landprint mark and the wordmark, as on the brand sheet. */
 export function Wordmark({ size = 'md', className = '' }: { size?: keyof typeof SIZES; className?: string }) {
-  const { text, contours } = SIZES[size];
   return (
-    <span className={`inline-flex items-center gap-[0.3em] select-none leading-none ${text} ${className}`}>
-      <LogoMark contours={contours} style={{ height: '1.2em', width: 'auto' }} className="shrink-0" />
-      <span className="font-brand font-black text-ink tracking-[-0.045em] -translate-y-[0.04em]">paridhi</span>
-    </span>
+    <svg
+      viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+      role="img"
+      aria-label="paridhi"
+      className={`block max-w-full shrink-0 select-none ${size === 'xl' ? '' : 'w-auto'} ${SIZES[size]} ${className}`}
+    >
+      <g transform="scale(2.35613)">
+        <MarkShapes />
+      </g>
+      <g transform="translate(1065.8 -10.2)">
+        <path fill="var(--color-ink)" d={LETTERS} />
+        <path fill="var(--color-accent)" d={DOTS} />
+      </g>
+    </svg>
   );
 }

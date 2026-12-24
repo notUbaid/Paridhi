@@ -49,7 +49,7 @@ export function OpsHealthModal({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       size="xl"
       icon={<Activity className="w-4 h-4 text-ink-soft" />}
-      title="Screening network health & cost"
+      title="System health"
       footer={
         <div className="flex gap-2">
           <Button variant="ghost" size="sm" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => void load()}>
@@ -64,40 +64,40 @@ export function OpsHealthModal({ onClose }: { onClose: () => void }) {
       <div className="p-6 space-y-5 text-sm">
         <FormError message={error} />
         {!health ? (
-          <p className="text-muted">Loading screening metrics…</p>
+          <p className="text-muted">Loading…</p>
         ) : (
           <>
             <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Metric label="Cameras online" value={`${health.camerasOnline} / ${health.camerasTotal}`} />
-              <Metric label="Screening queue" value={`${health.pendingJobs} pending`} note={health.oldestPendingJobAgeS ? `Oldest ${health.oldestPendingJobAgeS}s` : 'Clear'} />
-              <Metric label="Today VLM spend" value={`$${health.todayVlmCostUsd.toFixed(4)}`} note={`${health.todayVlmCalls} calls`} />
-              <Metric label="Dead-letter jobs" value={`${health.dlqScreeningJobs + health.dlqOutbox}`} warn={health.dlqScreeningJobs + health.dlqOutbox > 0} />
+              <Metric label="Pictures to check" value={`${health.pendingJobs}`} note={health.oldestPendingJobAgeS ? `Oldest has waited ${Math.ceil(health.oldestPendingJobAgeS / 60)} min` : 'None waiting'} />
+              <Metric label="Smart checks today" value={`$${health.todayVlmCostUsd.toFixed(4)}`} note={`for ${health.todayVlmCalls} checks`} />
+              <Metric label="Failed tasks" value={`${health.dlqScreeningJobs + health.dlqOutbox}`} warn={health.dlqScreeningJobs + health.dlqOutbox > 0} />
             </dl>
 
             <div className="space-y-2">
-              <div className="eyebrow">Per-camera telemetry (today IST)</div>
+              <div className="eyebrow">Each camera today</div>
               <table className="w-full text-xs border border-line rounded-xl overflow-hidden bg-surface">
                 <thead className="bg-paper/60 text-left">
                   <tr>
                     <th className="p-2.5 font-medium">Camera</th>
                     <th className="p-2.5 font-medium">State</th>
                     <th className="p-2.5 font-medium">Battery</th>
-                    <th className="p-2.5 font-medium">VLM calls</th>
+                    <th className="p-2.5 font-medium">Smart checks</th>
                     <th className="p-2.5 font-medium">Cost</th>
-                    <th className="p-2.5 font-medium">FP rate</th>
+                    <th className="p-2.5 font-medium">False alarms</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line font-mono">
                   {health.perCamera.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-3 text-muted font-sans">No cameras provisioned.</td>
+                      <td colSpan={6} className="p-3 text-muted font-sans">No cameras yet.</td>
                     </tr>
                   ) : (
                     health.perCamera.map((c) => (
                       <tr key={c.cameraId}>
                         <td className="p-2.5">{c.cameraId}</td>
                         <td className="p-2.5">
-                          <Badge tone={c.onlineState === 'online' ? 'ok' : c.onlineState === 'degraded' ? 'warn' : 'bad'}>{c.onlineState}</Badge>
+                          <Badge tone={c.onlineState === 'online' ? 'ok' : c.onlineState === 'degraded' ? 'warn' : 'bad'}>{{ online: 'Working', degraded: 'Weak', offline: 'Silent' }[c.onlineState]}</Badge>
                         </td>
                         <td className="p-2.5">{c.batteryPct !== null ? `${c.batteryPct}%` : '—'}</td>
                         <td className="p-2.5">{c.todayVlmCalls}</td>
@@ -112,18 +112,18 @@ export function OpsHealthModal({ onClose }: { onClose: () => void }) {
 
             {health.dlqJobs.length > 0 && (
               <div className="space-y-2">
-                <div className="eyebrow text-bad">Dead-letter queue</div>
+                <div className="eyebrow text-bad">Tasks that failed</div>
                 <ul className="divide-y divide-line border border-bad-line rounded-xl bg-bad-soft/40">
                   {health.dlqJobs.map((j) => (
                     <li key={`${j.kind}-${j.id}`} className="p-3 flex items-center justify-between gap-3 text-xs">
                       <div className="min-w-0">
-                        <div className="font-mono text-ink">
-                          {j.kind} #{j.id} · {j.targetId} ({j.attempts} attempts)
+                        <div className="text-ink">
+                          {j.kind === 'outbox' ? 'Message' : 'Picture check'} {j.id} · {j.targetId}, tried {j.attempts} times
                         </div>
                         <div className="text-muted truncate">{j.error ?? 'Unknown error'}</div>
                       </div>
                       <Button size="sm" variant="secondary" onClick={() => void retry(j.kind, j.id)}>
-                        Retry
+                        Try again
                       </Button>
                     </li>
                   ))}

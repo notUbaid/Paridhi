@@ -1,7 +1,12 @@
 import type { ContactInfo } from '../../shared/types.js';
+import { MemoryLoginLimiter, PostgresLoginLimiter, isHosted, readDoorConfig, type DoorConfig } from './admin/auth.js';
+import { LoginVault, MemoryLinkRows, PostgresLinkRows, type CameraLinksDeps } from './admin/cameraLinks.js';
+import type { AdminConfig } from './admin/router.js';
+import { listServices } from './admin/services.js';
+import { LocalAdminStore, PostgresAdminStore, type AdminStore } from './admin/store.js';
 import { createSupabaseVerifier, type TokenVerifier } from './auth.js';
 import { MemoryCameraStore, PostgresCameraStore, type CameraStore } from './cameraStore.js';
-import { createPgDatabase } from './db.js';
+import { createPgDatabase, type Database } from './db.js';
 import { MemoryPlotRequestSink, SupabasePlotRequestSink, type PlotRequestSink } from './plotRequests.js';
 import { SAMPLE_ASSIGNMENTS, SAMPLE_STAFF, createSeedProperties } from './seed.js';
 import { MemoryObjectStorage, S3ObjectStorage, type ObjectStorage } from './storage.js';
@@ -42,6 +47,12 @@ export interface AppConfig {
   allowPrivateWebhooks?: boolean;
   whatsappAppSecret?: string | null;
   whatsappVerifyToken?: string | null;
+  /** The private admin panel. Null keeps it off, and its address looks like any other missing page. */
+  admin?: AdminConfig | null;
+  /** Where content saved in the admin panel is kept. The website shows it even while the panel is off. */
+  siteStore?: AdminStore | null;
+  /** For cameras connected by their IP address. */
+  cameraLinks?: Omit<CameraLinksDeps, 'cameraStore' | 'storage'> | null;
   /** Clock override, used by tests. */
   now?: () => Date;
 }
@@ -224,12 +235,46 @@ function whatsappNumber(raw: string | null): string | null {
 }
 
 /**
+ * The admin panel's settings. A mistake in them turns the panel off, never the website.
+ * Without a database it runs on your own computer only, where nobody else can reach it.
+ */
+function loadAdmin(env: NodeJS.ProcessEnv, db: Database | null, localFile?: string): Pick<AppConfig, 'admin' | 'siteStore' | 'cameraLinks'> {
+  const siteStore = db ? new PostgresAdminStore(db) : isHosted(env) ? null : new LocalAdminStore(localFile);
+  let door: DoorConfig | null = null;
+  let vault: LoginVault | null = null;
+  try {
+    door = readDoorConfig(env);
+    const key = value(env, 'PARIDHI_CAMERA_KEY');
+    vault = key ? new LoginVault(key) : null;
+  } catch (error) {
+    console.error(`[paridhi] The admin panel is off: ${(error as Error).message}`);
+    return { admin: null, siteStore, cameraLinks: null };
+  }
+  if (!door) return { admin: null, siteStore, cameraLinks: null };
+  if (!siteStore) {
+    console.error('[paridhi] The admin panel is off: on a hosted server it needs DATABASE_URL.');
+    return { admin: null, siteStore, cameraLinks: null };
+  }
+  return {
+    siteStore,
+    admin: { door, store: siteStore, limiter: db ? new PostgresLoginLimiter(db) : new MemoryLoginLimiter(), services: listServices(env) },
+    cameraLinks: vault && {
+      vault,
+      rows: db ? new PostgresLinkRows(db) : new MemoryLinkRows(),
+      // Your own computer may reach cameras on its own network; a hosted server only public addresses.
+      policy: door.hosted ? 'public' : 'site',
+      ffmpeg: value(env, 'FFMPEG_PATH')
+    }
+  };
+}
+
+/**
  * The sample plots at /demo are always available (set PARIDHI_DEMO=off to remove them).
  * Customer accounts need DATABASE_URL plus SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY for sign-in.
  * Without a database, website plot requests are still saved through Supabase when SUPABASE_URL
  * and SUPABASE_PUBLISHABLE_KEY are set.
  */
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, { localFile }: { localFile?: string } = {}): AppConfig {
   const databaseUrl = value(env, 'DATABASE_URL');
   const supabaseUrl = value(env, 'SUPABASE_URL');
   const publishableKey = value(env, 'SUPABASE_PUBLISHABLE_KEY');
@@ -255,6 +300,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (!databaseUrl) {
     return {
       ...base,
+      ...loadAdmin(env, null, localFile),
       store: null,
       cameraStore: null,
       auth: null,
@@ -273,6 +319,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const cameraStore = new PostgresCameraStore(db);
   return {
     ...base,
+    ...loadAdmin(env, db),
     store,
     cameraStore,
     plotRequests: store,

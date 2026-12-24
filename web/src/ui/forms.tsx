@@ -2,7 +2,7 @@ import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttribu
 import { Button } from './Button';
 
 export const controlClass =
-  'w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-ink placeholder:text-faint focus:outline-none focus:border-ink focus:ring-2 focus:ring-ink/10 disabled:bg-sunken';
+  'w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-base sm:text-sm text-ink placeholder:text-faint focus:outline-none focus:border-ink focus:ring-2 focus:ring-ink/10 disabled:bg-sunken';
 
 interface FieldProps {
   label: string;
@@ -35,7 +35,8 @@ export function TextArea({ label, hint, className = '', ...input }: FieldProps &
   return (
     <div className={`space-y-1.5 ${className}`}>
       <Label htmlFor={id} label={label} required={input.required} />
-      <textarea id={id} rows={3} className={controlClass} {...input} />
+      {/* Grows with what is typed, from `rows` lines up. */}
+      <textarea id={id} className={`${controlClass} field-sizing-content`} style={{ minHeight: `calc(${input.rows ?? 3} * 1.5em + 1.125rem)` }} {...input} />
       {hint && <p className="text-xs text-muted">{hint}</p>}
     </div>
   );

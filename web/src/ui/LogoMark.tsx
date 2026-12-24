@@ -1,61 +1,60 @@
-import { useId, type CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 
 /*
- * The Landprint mark: a "p" drawn as evenly spaced contour lines, with a survey point at the centre
- * of its bowl. Each contour is a fixed distance from the letter's centre line (a vertical stem and
- * a circular bowl), so the lines stay parallel everywhere. Measured from the brand sheet.
+ * The walled plot: a piece of land with a boundary wall, seen from above and held up by one corner
+ * post, which together make the letter P. Drawn in isometric projection (all slopes are 30 degrees)
+ * as one flat shape per face. The wall faces are shades of the brand red.
  */
-export const MARK_WIDTH = 851;
-export const MARK_HEIGHT = 1354;
-const STEM_X = 162.5;
-const STEM_TOP = 162.5;
-const STEM_BOTTOM = 1191;
-const BOWL = { cx: 425.5, cy: 425.5, r: 263 };
-const DOT_RADIUS = 49;
+export const MARK_WIDTH = 381.05;
+export const MARK_HEIGHT = 465;
 
-/** Distance bands from the centre line, [inner, outer], outermost last. */
-const CONTOURS: Record<2 | 4, [number, number][]> = {
-  4: [
-    [10.5, 38],
-    [52.5, 79.5],
-    [93.5, 121.5],
-    [135.5, 162.5]
-  ],
-  // Icons: two thicker contours, the same outline.
-  2: [
-    [21, 77],
-    [106.5, 162.5]
-  ]
+const FACES = {
+  /** Painted first, under the joins, so no background shows between neighbouring faces. */
+  underlay: 'M190.53 116L375.86 116L381.05 180L190.53 290L121.24 250L121.24 430L60.62 465L0 430L0 116Z',
+  left: 'M0 110L190.53 220L190.53 290L60.62 215L60.62 465L0 430Z',
+  right: 'M381.05 110L190.53 220L190.53 290L381.05 180ZM60.62 215L121.24 250L121.24 430L60.62 465Z',
+  top: 'M190.53 0L381.05 110L190.53 220L0 110Z',
+  insideLeft: 'M190.53 40L311.77 110L190.53 180L69.28 110Z',
+  insideRight: 'M190.53 40L311.77 110L287.52 124L190.53 68Z',
+  ground: 'M190.53 68L287.52 124L190.53 180L93.53 124Z'
 };
 
-/** The p's centre line, stroked at a given width: everything within `distance` of it. */
-function Spine({ distance, color }: { distance: number; color: string }) {
-  if (distance <= 0) return null;
+/** One colour: the same faces, separated by gaps. */
+const OUTLINE = [
+  'M5.5 119.53L185.03 223.18L185.03 280.47L55.12 205.47L55.12 455.47L5.5 426.82ZM375.55 119.53L196.03 223.18L196.03 280.47L375.55 176.82ZM66.12 224.53L115.74 253.18L115.74 426.82L66.12 455.47Z',
+  'M190.53 6.35L370.05 110L190.53 213.65L11 110ZM67.08 110L190.53 181.27L313.97 110L190.53 38.73Z'
+];
+
+const SHADE = { top: '#c24e43', dark: '#782320', insideRight: '#96322d' };
+
+/** The mark's shapes, for use inside an svg of MARK_WIDTH by MARK_HEIGHT. */
+export function MarkShapes({ pulse = false }: { pulse?: boolean }) {
   return (
-    <g stroke={color} fill="none" strokeWidth={distance * 2}>
-      <line x1={STEM_X} y1={STEM_TOP} x2={STEM_X} y2={STEM_BOTTOM} strokeLinecap="round" />
-      <circle cx={BOWL.cx} cy={BOWL.cy} r={BOWL.r} />
-    </g>
+    <>
+      <path fill={SHADE.dark} d={FACES.underlay} />
+      <path fill="var(--color-accent)" stroke="var(--color-accent)" strokeWidth="0.8" d={FACES.left} />
+      <path fill={SHADE.dark} d={FACES.right} />
+      <path fill={SHADE.top} d={FACES.top} />
+      <path fill={SHADE.dark} d={FACES.insideLeft} />
+      <path fill={SHADE.insideRight} d={FACES.insideRight} />
+      <path fill="var(--color-marigold)" d={FACES.ground} />
+      {pulse && <path className="watch-ring" fill="var(--color-surface)" opacity="0" d={FACES.ground} />}
+    </>
   );
 }
 
 export interface LogoMarkProps {
-  /** Four contours for large sizes, two for icons and anything under about 32 px tall. */
-  contours?: 2 | 4;
+  /** Draw the mark in this one colour, for backgrounds and single-colour uses. */
   color?: string;
-  dotColor?: string;
   className?: string;
   style?: CSSProperties;
   /** Accessible name. Leave out when the mark sits next to the word "paridhi". */
   title?: string;
-  /** Pulse a ring out from the survey point, inside the innermost contour. */
+  /** Pulse light out across the ground, inside the walls. */
   pulse?: boolean;
 }
 
-export function LogoMark({ contours = 4, color = 'var(--color-accent)', dotColor, className = '', style, title, pulse = false }: LogoMarkProps) {
-  const maskId = `landprint-${useId().replace(/:/g, '')}`;
-  // Paint every band outermost first: white keeps the band, black clears inside it.
-  const bands = [...CONTOURS[contours]].reverse();
+export function LogoMark({ color, className = '', style, title, pulse = false }: LogoMarkProps) {
   return (
     <svg
       viewBox={`0 0 ${MARK_WIDTH} ${MARK_HEIGHT}`}
@@ -65,30 +64,14 @@ export function LogoMark({ contours = 4, color = 'var(--color-accent)', dotColor
       aria-hidden={title ? undefined : true}
       aria-label={title}
     >
-      <defs>
-        <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width={MARK_WIDTH} height={MARK_HEIGHT}>
-          {bands.map(([inner, outer]) => (
-            <g key={outer}>
-              <Spine distance={outer} color="white" />
-              <Spine distance={inner} color="black" />
-            </g>
-          ))}
-        </mask>
-      </defs>
-      <rect width={MARK_WIDTH} height={MARK_HEIGHT} fill={color} mask={`url(#${maskId})`} />
-      {pulse && (
-        <circle
-          className="watch-ring"
-          cx={BOWL.cx}
-          cy={BOWL.cy}
-          r={BOWL.r - 162.5 - 12}
-          fill="none"
-          stroke={dotColor ?? color}
-          strokeWidth="18"
-          opacity="0"
-        />
+      {color ? (
+        <g fill={color}>
+          <path d={OUTLINE[0]} />
+          <path fillRule="evenodd" d={OUTLINE[1]} />
+        </g>
+      ) : (
+        <MarkShapes pulse={pulse} />
       )}
-      <circle cx={BOWL.cx} cy={BOWL.cy} r={DOT_RADIUS} fill={dotColor ?? color} />
     </svg>
   );
 }

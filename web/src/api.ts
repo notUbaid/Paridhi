@@ -17,7 +17,9 @@ import type {
   ScreeningHealthSummary,
   ZoneType
 } from '@shared/camera';
+import type { SiteContent } from '@shared/site';
 import type {
+  ContactInfo,
   DocumentCategory,
   Dossier,
   DossierShareLink,
@@ -56,7 +58,27 @@ export function configureAuth(tokenProvider: typeof getAccessToken, unauthorized
   onUnauthorized = unauthorizedHandler;
 }
 
-async function send(path: string, init: RequestInit & { json?: unknown } = {}): Promise<Response> {
+let onAdminSignedOut: (() => void) | null = null;
+
+/**
+ * Called by the admin panel. From then on every call goes to the panel's own copy of the staff and
+ * owner routes, which use its sign-in cookie, so the panel can show the same windows staff use.
+ */
+export function enterAdminRoutes(signedOut: () => void) {
+  onAdminSignedOut = signedOut;
+}
+
+function adminRoute(path: string): string {
+  if (path.startsWith('/staff/')) return `/admin${path}`;
+  if (/^\/properties\/[^/]+\/notification-preferences$/.test(path)) return `/admin/as-owner${path}`;
+  if (path.startsWith('/properties/')) return `/admin/owner${path}`;
+  return path;
+}
+
+export type Call = RequestInit & { json?: unknown };
+
+export async function send(address: string, init: Call = {}): Promise<Response> {
+  const path = onAdminSignedOut ? adminRoute(address) : address;
   const token = getAccessToken ? await getAccessToken() : null;
   const { json, headers, ...rest } = init;
   let response: Response;
@@ -67,6 +89,7 @@ async function send(path: string, init: RequestInit & { json?: unknown } = {}): 
       headers: {
         ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(path.startsWith('/admin/') ? { 'X-Paridhi-Admin': '1' } : {}),
         ...headers
       }
     });
@@ -76,12 +99,14 @@ async function send(path: string, init: RequestInit & { json?: unknown } = {}): 
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     if (response.status === 401 && token) onUnauthorized?.();
+    // The panel answers exactly this to anyone who is not signed in to it, or no longer is.
+    if (response.status === 404 && path.startsWith('/admin/') && body?.error === 'Not found') onAdminSignedOut?.();
     throw new ApiError(response.status, body?.error ?? `Request failed (${response.status}).`);
   }
   return response;
 }
 
-async function request<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+export async function request<T>(path: string, init: Call = {}): Promise<T> {
   const response = await send(path, init);
   return (response.status === 204 ? null : await response.json()) as T;
 }
@@ -126,6 +151,9 @@ export interface NewPlotInput {
   advocateUserId: string | null;
   firstVisitDue: string;
 }
+
+/** The same details as a new plot, except who looks after it, which is set on its own. */
+export type PlotEdit = Omit<NewPlotInput, 'inspectorUserId' | 'advocateUserId' | 'firstVisitDue'> & { nextVisitDue: string };
 
 export interface VisitInput {
   boundaryPegsIntact: boolean;
@@ -202,6 +230,7 @@ export type OwnerApi = ReturnType<typeof createOwnerApi>;
 
 export const api = {
   health: () => request<HealthResponse>('/health'),
+  site: () => request<{ site: SiteContent; contact: ContactInfo }>('/site'),
   getVapidPublicKey: () => request<{ configured: boolean; publicKey: string | null }>('/push/vapid-public-key'),
   getPublicShare: (token: string) =>
     request<{

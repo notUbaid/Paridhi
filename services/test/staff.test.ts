@@ -342,6 +342,24 @@ describe('Staff console with roles', () => {
     assert.equal((await server.get('/api/me', await as('newcomer'))).body.viewer.staffRole, null);
   });
 
+  test('renaming or removing a team member updates the plots they look after', async () => {
+    const other = 'prop-mohali-122-a';
+    const theirs = async () => (await staffPlots('ops')).find((p) => p.property.id === other)!;
+    const member = { email: EMAIL.newcomer, role: 'inspector', displayName: 'Nila Rao', staffCode: 'PRD-INSP-901' };
+    assert.equal((await server.post('/api/staff/team', member, await as('ops'))).status, 201);
+    const { advocateUserId } = await theirs();
+    await server.post(`/api/staff/properties/${other}/assignments`, { inspectorUserId: USERS.newcomer, advocateUserId }, await as('ops'));
+
+    await server.post('/api/staff/team', { ...member, displayName: 'Nila R. Rao' }, await as('ops'));
+    assert.equal((await theirs()).property.inspection.inspectorName, 'Nila R. Rao');
+    assert.equal((await theirs()).inspectorUserId, USERS.newcomer);
+
+    assert.equal((await server.del(`/api/staff/team/${USERS.newcomer}`, await as('ops'))).status, 204);
+    assert.equal((await theirs()).property.inspection.inspectorName, 'Not assigned');
+    assert.equal((await theirs()).inspectorUserId, null);
+    assert.equal((await theirs()).advocateUserId, advocateUserId);
+  });
+
   test('deleting a staff account keeps the photos they uploaded', async () => {
     await db.query('delete from auth.users where id = $1', [USERS.inspector]);
     const { rows } = await db.query<{ kept: number }>(

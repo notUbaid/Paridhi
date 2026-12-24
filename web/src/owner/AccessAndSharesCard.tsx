@@ -100,7 +100,7 @@ export function AccessAndSharesCard({ property }: { property: PropertyRecord }) 
   return (
     <Card
       title="Family access & share links"
-      description="Delegate read-only access or mint expiring signed dossier links for an external lawyer."
+      description="Let family see this plot, or send a lawyer a link that stops working after a few days."
       icon={<Users className="w-5 h-5" />}
     >
       {ownerApi.demo ? (
@@ -113,7 +113,7 @@ export function AccessAndSharesCard({ property }: { property: PropertyRecord }) 
           <FormError message={error} />
 
           <div className="space-y-2">
-            <div className="eyebrow">Co-owners & delegates</div>
+            <div className="eyebrow">People with access</div>
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px_auto] gap-2 items-end">
               <TextField
                 label="Account email"
@@ -124,7 +124,7 @@ export function AccessAndSharesCard({ property }: { property: PropertyRecord }) 
               <SelectField label="Role" value={memberRole} onChange={(e) => setMemberRole(e.target.value as PropertyMemberRole)}>
                 <option value="co_owner">Co-owner</option>
                 <option value="family_viewer">Family viewer</option>
-                <option value="poa_holder">POA holder</option>
+                <option value="poa_holder">Power of attorney holder</option>
               </SelectField>
               <Button size="sm" variant="secondary" disabled={busy || !memberEmail.trim()} onClick={() => void addMember()}>
                 Add
@@ -154,7 +154,7 @@ export function AccessAndSharesCard({ property }: { property: PropertyRecord }) 
           </div>
 
           <div className="pt-4 border-t border-line space-y-2">
-            <div className="eyebrow">Expiring dossier share links</div>
+            <div className="eyebrow">Links for a lawyer</div>
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_100px_auto] gap-2 items-end">
               <TextField label="Label" value={shareLabel} onChange={(e) => setShareLabel(e.target.value)} />
               <SelectField label="Expires" value={shareDays} onChange={(e) => setShareDays(e.target.value)}>
@@ -169,7 +169,7 @@ export function AccessAndSharesCard({ property }: { property: PropertyRecord }) 
 
             {createdUrl && (
               <div className="rounded-lg border border-ok/40 bg-ok-soft p-2.5 text-xs space-y-1">
-                <div className="font-medium text-ok">Copy link now — shown only once</div>
+                <div className="font-medium text-ok">Copy this link now. It is shown only once.</div>
                 <div className="flex items-center gap-2">
                   <code className="truncate flex-1 font-mono text-ink">{createdUrl}</code>
                   <Button

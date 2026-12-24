@@ -11,13 +11,14 @@ if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const webDist = path.join(root, 'web/dist');
 const port = Number(process.env.PORT) || 4000;
-const config = loadConfig();
+const config = loadConfig(process.env, { localFile: path.join(root, '.paridhi', 'admin.json') });
 
-const app = createApp(config, { staticDir: fs.existsSync(webDist) ? webDist : undefined });
+const app = createApp(config, { staticDir: fs.existsSync(webDist) ? webDist : undefined, checkCameras: true });
 
 app.listen(port, () => {
   const mode = config.auth ? 'database with owner sign-in' : 'demo (sample data in memory)';
   console.log(`[paridhi] API on http://localhost:${port}/api (${mode})`);
+  if (config.admin) console.log(`[paridhi] The admin panel is on${config.store ? '' : ', with sample plots to practise on'}`);
   if (fs.existsSync(webDist)) {
     console.log(`[paridhi] Web app on http://localhost:${port}`);
   } else {

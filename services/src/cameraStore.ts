@@ -143,6 +143,10 @@ export interface CameraStore {
   updateCamera(cameraId: string, patch: Partial<Pick<
     CameraRecord,
     | 'status'
+    | 'deviceModel'
+    | 'carrier'
+    | 'poleHeightMeters'
+    | 'headingDeg'
     | 'samplingProfile'
     | 'onlineState'
     | 'batteryPct'
@@ -267,6 +271,10 @@ export interface CameraStore {
 
   enqueueOutbox(input: NewOutboxInput): Promise<OutboxEntry | null>;
   claimOutboxBatch(limit: number, nowIso: string): Promise<OutboxEntry[]>;
+  /** The latest messages, newest first (admin panel). */
+  listOutbox(limit: number): Promise<OutboxEntry[]>;
+  /** Stops a message that has not gone out yet. */
+  cancelOutbox(id: number): Promise<boolean>;
   updateOutbox(id: number, patch: Partial<Pick<
     OutboxEntry,
     'status' | 'providerMessageId' | 'attempt' | 'nextAttemptAt' | 'lastError' | 'sentAt' | 'deliveredAt'
@@ -861,6 +869,18 @@ export class MemoryCameraStore implements CameraStore {
     return eligible.map((e) => structuredClone(e));
   }
 
+  async listOutbox(limit: number): Promise<OutboxEntry[]> {
+    return [...this.outbox.values()].sort((a, b) => b.id - a.id).slice(0, limit).map((e) => structuredClone(e));
+  }
+
+  async cancelOutbox(id: number): Promise<boolean> {
+    const entry = this.outbox.get(id);
+    if (entry?.status !== 'pending') return false;
+    entry.status = 'suppressed';
+    entry.lastError = 'Stopped from the admin panel';
+    return true;
+  }
+
   async updateOutbox(id: number, patch: Parameters<CameraStore['updateOutbox']>[1]) {
     const existing = this.outbox.get(id);
     if (existing) Object.assign(existing, patch);
@@ -1257,6 +1277,10 @@ const toOutbox = (r: Record<string, any>): OutboxEntry => ({
 
 const CAMERA_PATCH_MAP: Record<string, string> = {
   status: 'status',
+  deviceModel: 'device_model',
+  carrier: 'carrier',
+  poleHeightMeters: 'pole_height_meters',
+  headingDeg: 'heading_deg',
   samplingProfile: 'sampling_profile',
   onlineState: 'online_state',
   batteryPct: 'battery_pct',
@@ -2130,6 +2154,20 @@ export class PostgresCameraStore implements CameraStore {
       );
       return rows.map(toOutbox);
     });
+  }
+
+  async listOutbox(limit: number): Promise<OutboxEntry[]> {
+    const { rows } = await this.db.query<any>(`select * from public.notification_outbox order by id desc limit $1`, [limit]);
+    return rows.map(toOutbox);
+  }
+
+  async cancelOutbox(id: number): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `update public.notification_outbox set status = 'suppressed', last_error = 'Stopped from the admin panel'
+        where id = $1 and status = 'pending' returning id`,
+      [id]
+    );
+    return rows.length > 0;
   }
 
   async updateOutbox(id: number, patch: Parameters<CameraStore['updateOutbox']>[1]) {

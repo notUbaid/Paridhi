@@ -10,8 +10,6 @@
   --font-display: "Fraunces", "Iowan Old Style", Georgia, serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-deva: "Tiro Devanagari Hindi", "Noto Serif Devanagari", serif;
-  /* The wordmark's typeface (DM Sans Black), loaded only for the letters of "paridhi". */
-  --font-brand: "DM Sans", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
 
   /* Paper: the page is a shade darker than the cream cards on it. */
   --color-paper: #f6e9bf;

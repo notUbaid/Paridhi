@@ -54,6 +54,8 @@ export interface UpdateContext {
   loadUnattachedPhotos(photoIds: string[]): Promise<StoredPhoto[]>;
   attachPhotos(photoIds: string[], visitId: string): void;
   setAssignments(assignments: Assignments): void;
+  /** Hands the plot to another account. */
+  setOwner(userId: string): void;
 }
 
 export class UnknownUserError extends Error {}
@@ -125,6 +127,15 @@ export interface Store {
     id: string,
     patch: Partial<Pick<PlotRequest, 'status' | 'opsNote' | 'convertedPropertyId'>>
   ): Promise<PlotRequest | undefined>;
+  deletePlotRequest(id: string): Promise<boolean>;
+
+  // Admin panel.
+  getOwnerId(propertyId: string): Promise<string | undefined>;
+  /** Puts a plot away, or (null) brings it back. While away, every other method treats it as missing. */
+  setArchived(id: string, archivedAt: string | null): Promise<boolean>;
+  listArchivedProperties(): Promise<StaffProperty[]>;
+  /** Deletes an archived plot for good. Refused once it has signed evidence, photos or cameras. */
+  deleteArchivedProperty(id: string): Promise<'deleted' | 'missing' | 'has-records'>;
 
   /** Demo only: restore a property from sample data. */
   reset?(id: string): Promise<PropertyRecord | undefined>;
@@ -150,6 +161,7 @@ export class MemoryStore implements Store {
   private properties = new Map<string, PropertyRecord>();
   private owners = new Map<string, string>();
   private assignments = new Map<string, Assignments>();
+  private archived = new Set<string>();
   private plotRequests: (PlotRequest & { userId: string | null })[] = [];
   private evidence = new Map<string, EvidenceRecord[]>();
   private photos = new Map<string, { meta: StoredPhoto; data: Buffer }>();
@@ -172,7 +184,7 @@ export class MemoryStore implements Store {
   }
 
   private inScope(id: string, scope: Scope): boolean {
-    if (!this.properties.has(id)) return false;
+    if (!this.properties.has(id) || this.archived.has(id)) return false;
     const assigned = this.assignments.get(id);
     switch (scope.kind) {
       case 'all':
@@ -208,6 +220,7 @@ export class MemoryStore implements Store {
     const pendingEvidence: EvidenceRecord[] = [];
     const pendingAttachments: { ids: string[]; visitId: string }[] = [];
     let pendingAssignments: Assignments | null = null;
+    let pendingOwner: string | null = null;
 
     const result = await change(draft, {
       addEvidence: (record) => pendingEvidence.push(record),
@@ -218,6 +231,9 @@ export class MemoryStore implements Store {
       attachPhotos: (ids, visitId) => pendingAttachments.push({ ids, visitId }),
       setAssignments: (next) => {
         pendingAssignments = next;
+      },
+      setOwner: (userId) => {
+        pendingOwner = userId;
       }
     });
 
@@ -233,6 +249,7 @@ export class MemoryStore implements Store {
       }
     }
     if (pendingAssignments) this.assignments.set(id, pendingAssignments);
+    if (pendingOwner) this.owners.set(id, pendingOwner);
     return { property: draft, result };
   }
 
@@ -241,11 +258,15 @@ export class MemoryStore implements Store {
   }
 
   async listStaffProperties(scope: Scope): Promise<StaffProperty[]> {
-    return (await this.listProperties(scope)).map((property) => ({
+    return (await this.listProperties(scope)).map((property) => this.staffView(property));
+  }
+
+  private staffView(property: PropertyRecord): StaffProperty {
+    return {
       property,
       ownerEmail: property.owner.email,
       ...(this.assignments.get(property.id) ?? { inspectorUserId: null, advocateUserId: null })
-    }));
+    };
   }
 
   async createProperty(ownerUserId: string, property: PropertyRecord, assignments: Assignments): Promise<void> {
@@ -268,12 +289,23 @@ export class MemoryStore implements Store {
     return [...this.staff];
   }
 
-  async upsertStaff(): Promise<StaffMember> {
-    throw new Error('Team changes are not available in the demo');
+  async upsertStaff(member: Omit<StaffMember, 'userId'>): Promise<StaffMember> {
+    const existing = this.staff.find((s) => s.email.toLowerCase() === member.email.toLowerCase());
+    const saved: StaffMember = { ...member, userId: existing?.userId ?? `staff:${member.email.toLowerCase()}` };
+    this.staff = [...this.staff.filter((s) => s !== existing), saved];
+    return { ...saved };
   }
 
-  async removeStaff(): Promise<boolean> {
-    throw new Error('Team changes are not available in the demo');
+  async removeStaff(userId: string): Promise<boolean> {
+    const before = this.staff.length;
+    this.staff = this.staff.filter((s) => s.userId !== userId);
+    for (const [id, assigned] of this.assignments) {
+      this.assignments.set(id, {
+        inspectorUserId: assigned.inspectorUserId === userId ? null : assigned.inspectorUserId,
+        advocateUserId: assigned.advocateUserId === userId ? null : assigned.advocateUserId
+      });
+    }
+    return this.staff.length < before;
   }
 
   async addPhoto(photo: StoredPhoto, data: Buffer): Promise<void> {
@@ -428,6 +460,41 @@ export class MemoryStore implements Store {
     return rest;
   }
 
+  async deletePlotRequest(id: string): Promise<boolean> {
+    const before = this.plotRequests.length;
+    this.plotRequests = this.plotRequests.filter((r) => r.id !== id);
+    return this.plotRequests.length < before;
+  }
+
+  async getOwnerId(propertyId: string): Promise<string | undefined> {
+    return this.owners.get(propertyId);
+  }
+
+  async setArchived(id: string, archivedAt: string | null): Promise<boolean> {
+    if (!this.properties.has(id) || this.archived.has(id) === (archivedAt !== null)) return false;
+    if (archivedAt) this.archived.add(id);
+    else this.archived.delete(id);
+    return true;
+  }
+
+  async listArchivedProperties(): Promise<StaffProperty[]> {
+    return [...this.archived].map((id) => this.staffView(this.properties.get(id)!));
+  }
+
+  async deleteArchivedProperty(id: string): Promise<'deleted' | 'missing' | 'has-records'> {
+    if (!this.archived.has(id)) return 'missing';
+    const hasPhotos = [...this.photos.values()].some((photo) => photo.meta.propertyId === id);
+    if (hasPhotos || (this.evidence.get(id) ?? []).length > 0) return 'has-records';
+    this.archived.delete(id);
+    this.properties.delete(id);
+    this.owners.delete(id);
+    this.assignments.delete(id);
+    this.documents.delete(id);
+    this.members.delete(id);
+    this.shareLinks.delete(id);
+    return 'deleted';
+  }
+
   async reset(id: string): Promise<PropertyRecord | undefined> {
     const fresh = this.seed.properties().find((p) => p.id === id);
     if (!fresh || !this.properties.has(id)) return undefined;
@@ -505,19 +572,20 @@ function documentOf(property: PropertyRecord): string {
 }
 
 /** SQL condition (on alias `p`) limiting rows to a scope, using parameter `$index`. */
+/** Archived plots are outside every scope. */
 function scopeFilter(scope: Scope, index: number): { sql: string; params: unknown[] } {
   switch (scope.kind) {
     case 'all':
-      return { sql: 'true', params: [] };
+      return { sql: 'p.archived_at is null', params: [] };
     case 'owner':
       return {
-        sql: `(p.owner_id = $${index}::uuid or exists (select 1 from public.property_members pm where pm.property_id = p.id and pm.user_id = $${index}::uuid))`,
+        sql: `p.archived_at is null and (p.owner_id = $${index}::uuid or exists (select 1 from public.property_members pm where pm.property_id = p.id and pm.user_id = $${index}::uuid))`,
         params: [scope.userId]
       };
     case 'inspector':
-      return { sql: `p.inspector_user_id = $${index}::uuid`, params: [scope.userId] };
+      return { sql: `p.archived_at is null and p.inspector_user_id = $${index}::uuid`, params: [scope.userId] };
     case 'advocate':
-      return { sql: `p.advocate_user_id = $${index}::uuid`, params: [scope.userId] };
+      return { sql: `p.archived_at is null and p.advocate_user_id = $${index}::uuid`, params: [scope.userId] };
   }
 }
 
@@ -631,6 +699,7 @@ export class PostgresStore implements Store {
       const pendingEvidence: EvidenceRecord[] = [];
       const pendingAttachments: { ids: string[]; visitId: string }[] = [];
       let pendingAssignments: Assignments | null = null;
+      let pendingOwner: string | null = null;
 
       const result = await change(property, {
         addEvidence: (record) => pendingEvidence.push(record),
@@ -647,6 +716,9 @@ export class PostgresStore implements Store {
         attachPhotos: (ids, visitId) => pendingAttachments.push({ ids, visitId }),
         setAssignments: (next) => {
           pendingAssignments = next;
+        },
+        setOwner: (userId) => {
+          pendingOwner = userId;
         }
       });
 
@@ -678,6 +750,7 @@ export class PostgresStore implements Store {
           [id, inspectorUserId, advocateUserId]
         );
       }
+      if (pendingOwner) await tx.query(`update public.properties set owner_id = $2::uuid where id = $1`, [id, pendingOwner]);
 
       property.activity = property.activity.slice(0, MAX_ACTIVITY);
       return { property, result };
@@ -703,7 +776,10 @@ export class PostgresStore implements Store {
   }
 
   async listStaffProperties(scope: Scope): Promise<StaffProperty[]> {
-    const filter = scopeFilter(scope, 1);
+    return this.staffProperties(scopeFilter(scope, 1));
+  }
+
+  private async staffProperties(filter: { sql: string; params: unknown[] }): Promise<StaffProperty[]> {
     const { rows } = await this.db.query<StaffPropertyRow>(
       `select p.id, p.record, p.inspector_user_id, p.advocate_user_id, u.email as owner_email
          from public.properties p
@@ -1132,6 +1208,40 @@ export class PostgresStore implements Store {
       params
     );
     return rows[0] ? toPlotRequest(rows[0]) : undefined;
+  }
+
+  async deletePlotRequest(id: string): Promise<boolean> {
+    const { rows } = await this.db.query(`delete from public.plot_requests where id = $1::uuid returning id`, [id]);
+    return rows.length > 0;
+  }
+
+  async getOwnerId(propertyId: string): Promise<string | undefined> {
+    const { rows } = await this.db.query<{ owner_id: string }>(`select owner_id from public.properties where id = $1`, [propertyId]);
+    return rows[0]?.owner_id;
+  }
+
+  async setArchived(id: string, archivedAt: string | null): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `update public.properties set archived_at = $2::timestamptz, updated_at = now()
+        where id = $1 and (archived_at is null) = ($2::timestamptz is not null) returning id`,
+      [id, archivedAt]
+    );
+    return rows.length > 0;
+  }
+
+  async listArchivedProperties(): Promise<StaffProperty[]> {
+    return this.staffProperties({ sql: 'p.archived_at is not null', params: [] });
+  }
+
+  async deleteArchivedProperty(id: string): Promise<'deleted' | 'missing' | 'has-records'> {
+    try {
+      const { rows } = await this.db.query(`delete from public.properties where id = $1 and archived_at is not null returning id`, [id]);
+      return rows.length > 0 ? 'deleted' : 'missing';
+    } catch (error) {
+      // Evidence, photos and cameras hold on to their plot (foreign key and restrict violations).
+      if (['23503', '23001'].includes((error as { code?: string }).code ?? '')) return 'has-records';
+      throw error;
+    }
   }
 
   private async loadActivity(q: Queryable, propertyIds: string[]): Promise<Map<string, ActivityEvent[]>> {

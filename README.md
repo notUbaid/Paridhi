@@ -11,7 +11,7 @@ land record, and a retained local advocate. The owner sees all of it in one dash
 > code. Live vendor keys, Mumbai cloud deployment, physical camera hardware, land-record portals and court filings await
 > pilot rollout. See [what is real and what is simulated](#what-is-real-and-what-is-simulated).
 
-The site has four parts:
+The site has these parts:
 
 | Path | What it is |
 | :--- | :--- |
@@ -21,10 +21,13 @@ The site has four parts:
 | `/share/:token` | Expiring, revocable read-only signed dossier view for external advocates. |
 | `/app` | Owner accounts: sign in or sign up, see your plots, add a plot. Needs a database. |
 | `/staff` | The staff console. Linked from nowhere, and shows "Page not found" to anyone who is not signed in as staff. |
+| A private address | The [admin panel](#admin-panel): edits the website and everything behind it. Only the owner of the site knows its address. |
 
 ![The Paridhi website](assets/screenshots/website.png)
 
 ![Dashboard overview](assets/screenshots/dashboard-overview.png)
+
+![Admin panel](assets/screenshots/admin-panel.png)
 
 ## The problem
 
@@ -54,6 +57,8 @@ Proposed pricing is ₹4,999 a month per plot. The unit economics and what they 
 | Data | Real when `DATABASE_URL` is set: Postgres (Supabase), with every query scoped to the signed-in owner and evidence stored append-only. The demo at `/demo` always uses three sample plots held in memory, separate from the database. |
 | Sign-in | Real when a database is set: Supabase Auth with email and password, an emailed sign-in link, or Google once it is switched on in Supabase. Owners can create an account and then add their plot; staff set up monitoring after a survey. |
 | Plot requests | Real. The website form and an owner's "Add a plot" save a request to the `plot_requests` table. Without `DATABASE_URL`, website requests are still saved through the Supabase Data API, which may only add requests, never read them. Ops see them under **Requests** in the staff console. |
+| Admin panel | Real. One private login edits the website's text, prices and sections, and manages plots, requests, cameras, alerts, team and messages. Without a database it works on the sample plots, for practice. See [Admin panel](#admin-panel). |
+| IP cameras | Real. A camera is connected by its address (ONVIF, a picture URL, or RTSP), checked every 10 minutes while the server runs, and raises an alert when it goes silent. Tested against simulated cameras; not yet against physical ones. |
 | Staff console | Real. Ops staff add plots and assign people; inspectors record visits with geotagged photos; ops record land record checks and flag applications; advocates confirm caveat lodgings and resolve flags. See [Staff console](#staff-console). |
 | Land record checks | Recorded by staff after checking the portal by hand; there is no portal integration. In the demo, "Check now" on the owner view simulates one. Checks never clear an existing flag. |
 | Camera | **Software complete; hardware & cloud keys pending pilot.** Per-device auth (`/api/devices/*`), R2/MinIO presigned ingest + magic-byte checks, Postgres `FOR UPDATE SKIP LOCKED` job queue, 5-stage Python screener (`workers/screener/` — DPDP blackout masking, liveness, dual-timescale CV gate, ONNX detector, VLM contact sheet & failover), HTTP/FTPS relay (`workers/ingest-relay/`), RTSP sampler (`workers/stream-sampler/`), transactional outbox notifications, owner diff/incident UI, and staff triage/fleet/zone-mask/health consoles are implemented and tested. `services/device-simulator/device_simulator.py` simulates devices; live vendor keys, Mumbai cloud deployment, and physical solar cameras remain for pilot rollout. |
@@ -112,14 +117,52 @@ Copy `.env.example` to `.env` (gitignored) or set these in your hosting provider
 | :--- | :--- |
 | `DATABASE_URL` | Postgres connection string. Set it to turn on owner accounts and the staff console. Without it, only the website and the demo run. |
 | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Supabase project URL and publishable key, used for sign-in and, without a database, to save website plot requests. Required with `DATABASE_URL`. Both are public values. |
-| `PARIDHI_CONTACT_WHATSAPP` | Optional WhatsApp number with its country code. Shows a "Message us on WhatsApp" button on the website. |
-| `PARIDHI_CONTACT_EMAIL` | Optional contact email shown on the website. |
+| `PARIDHI_ADMIN_DOOR`, `PARIDHI_ADMIN_SESSION_SECRET` | The admin panel's private address and the key that signs its sign-ins. Made by `npm run admin:setup`. The panel is off without them. |
+| `PARIDHI_CAMERA_KEY` | Encrypts the logins of cameras connected by IP address. Made by `npm run admin:setup`. Changing it makes saved logins unreadable. |
+| `FFMPEG_PATH` | Optional path to ffmpeg, to take pictures from cameras that only offer RTSP video. |
+| `PARIDHI_CONTACT_WHATSAPP` | Optional WhatsApp number with its country code. Shows a "Message us on WhatsApp" button on the website. The admin panel can change it. |
+| `PARIDHI_CONTACT_EMAIL` | Optional contact email shown on the website. The admin panel can change it. |
+| `PARIDHI_APP_URL` | Where the site runs. Used in messages and, when set for the build, in link previews. |
 | `PARIDHI_DEMO` | Set to `off` to remove the sample-plot demo. |
 | `SUPABASE_JWT_SECRET` | Only for projects still on the legacy shared JWT secret. New projects use the public key set instead. |
 | `DATABASE_CA_CERT` | Optional CA certificate (PEM) so the database certificate is verified. |
 | `PARIDHI_DEVICE_TOKEN` | Shared secret cameras send as `Authorization: Bearer …`. Device ingest is disabled without it. |
 | `PARIDHI_SIGNING_KEY` | Ed25519 private key for signing evidence. Generate one with `npm run keygen`. Without it the server makes a throwaway key, and signatures stop verifying after a restart. |
 | `PORT` | Port for `npm start`. Defaults to 4000. |
+
+### Admin panel
+
+```bash
+npm run admin:setup   # once: makes the private address and keys, and prints the address
+npm run build && npm start
+```
+
+Open the address it prints and choose a username and password. The first login can only be created in a browser on the
+computer that runs the server. To set up a hosted site, put the same `PARIDHI_ADMIN_*` and `PARIDHI_CAMERA_KEY` values
+in the host's settings, then create the login once from your own computer with the same `DATABASE_URL`.
+
+| Screen | What it changes |
+| :--- | :--- |
+| Website | All text, the price, the states, contact details, and which sections, bookings and demo links are shown, with a live preview. The last 20 versions can be put back. |
+| Plots | Every detail of a plot, who looks after it, visits, land record, caveat, documents, access and share links, notifications and timeline. Plots can be archived, and deleted if they hold no evidence. |
+| Requests | Plot check bookings: status, notes, and turning one into a plot. |
+| Cameras | Connecting by IP address, settings, areas to watch or black out, keys, pausing and retiring. |
+| Alerts, Team, Messages | Camera alerts to review, staff and roles, and what was sent to owners. |
+| Settings | The login, which services are connected, system health, and a log of every change. |
+
+How it is protected:
+
+- There is no link to it, and a wrong address gets the same "Page not found" as any other missing page.
+  `/api/admin/*` answers 404 to everyone who is not signed in.
+- The password is stored as a salted scrypt hash. Sign-ins are signed, HTTP-only cookies that last 8 hours, and wrong
+  passwords are limited to five in 15 minutes from one address.
+- Keep the address and login out of code, commits, issues and screenshots: this repository is public.
+- Signed evidence cannot be edited or deleted from the panel.
+
+Cameras connected by IP address: a server running on your own computer can reach cameras on its own network. A hosted
+server can only reach public addresses, so a camera on a 4G SIM needs a public IP from the network provider. Camera
+logins are encrypted and never shown again. On serverless hosts such as Vercel nothing runs between requests, so
+cameras are only checked when someone presses **Check now**.
 
 ### Staff console
 
@@ -197,6 +240,8 @@ are available without sign-in on the sample plots under `/api/demo` (for example
 | `POST /api/staff/properties/:id/caveats` | Ops, advocate: confirm a caveat was lodged. |
 | `GET`, `POST /api/staff/team`, `DELETE /api/staff/team/:userId` | Ops: list, add or remove staff (database mode only). |
 | `GET /api/staff/plot-requests` | Ops: every plot request, newest first. |
+| `GET /api/site` | Public: the website's text and settings, as saved in the admin panel. |
+| `/api/admin/*` | The admin panel. Not found for everyone who is not signed in to it. |
 | `POST /api/demo/properties/:id/registry-checks` | Demo only: simulated check from the owner view. |
 | `POST /api/demo/properties/:id/simulate-alert` | Demo only. |
 | `POST /api/demo/properties/:id/reset` | Demo only. |
@@ -211,19 +256,20 @@ Vercel project's environment variables. Use Supabase's transaction pooler connec
 functions. Without `DATABASE_URL` the deployment serves the website and the demo only. Demo data lives in memory, so
 each serverless instance has its own copy and demo changes may not stick between requests.
 
-The link preview image (`web/public/og.png`) is referenced by absolute URL in `web/index.html`; update it when the site
-moves to its own domain.
+Link previews need the site's full address. Vercel provides it to the build; on another host, or for a custom domain, set
+`PARIDHI_APP_URL` for the build. Also set the address as the **Site URL** in Supabase Authentication.
 
 ## Project layout
 
 ```
 shared/               Types, camera contracts, JSON schema validator and domain rules
-services/             Express API, camera store, R2 storage, notification outbox/adapters,
+assets/logo/          The logo in every version, as SVG and PNG
+services/             Express API, admin panel API, IP camera connections, camera store, R2 storage, notification outbox/adapters,
                       control workers, tests, seed/key scripts, device simulator
 workers/screener/     5-stage Python screening worker (DPDP masking, liveness, CV gate, ONNX, VLM)
 workers/ingest-relay/ HTTP/FTPS vendor camera relay adapter
 workers/stream-sampler/ RTSP adaptive jittered frame sampler
-web/                  React + Vite + Tailwind owner dashboard and staff ops/triage consoles
+web/                  React + Vite + Tailwind website, owner dashboard, staff console and admin panel
 api/                  Vercel serverless entry
 infra/                Dockerfiles for API, screening worker and ingest relay
 supabase/migrations/  Database schema (core tables + camera screening, outbox & evidence chain)
@@ -248,9 +294,9 @@ launch:
 
 ## More screenshots
 
-| Staff console | Signed dossier |
+| Editing the website in the admin panel | Signed dossier |
 | :---: | :---: |
-| ![Staff console](assets/screenshots/staff-console.png) | ![Signed property dossier](assets/screenshots/dossier.png) |
+| ![The website editor](assets/screenshots/admin-website.png) | ![Signed property dossier](assets/screenshots/dossier.png) |
 
 ## License
 

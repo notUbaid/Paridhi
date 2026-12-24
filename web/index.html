@@ -10,22 +10,20 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#eacf82" />
 
-    <!-- Link previews (WhatsApp, LinkedIn, X). Previews need an absolute image URL: update it with the domain. -->
+    <!-- Link previews (WhatsApp, LinkedIn, X). They need full addresses: %SITE_URL% is filled in when the site is built (see vite.config.ts). -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Paridhi" />
     <meta property="og:title" content="Paridhi — protect your plot in India while you live abroad" />
     <meta property="og:description" content="A camera on the plot, monthly inspections, land record checks and a local advocate, for owners living abroad." />
-    <meta property="og:url" content="https://paridhi-seven.vercel.app/" />
-    <meta property="og:image" content="https://paridhi-seven.vercel.app/og.png" />
+    <meta property="og:url" content="%SITE_URL%/" />
+    <meta property="og:image" content="%SITE_URL%/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="The paridhi logo, a p drawn as contour lines, beside a survey plan of a sample plot and the words Protect your plot in India while you live abroad." />
+    <meta property="og:image:alt" content="The paridhi logo, a walled plot that forms the letter P, beside a survey plan of a sample plot and the words Protect your plot in India while you live abroad." />
     <meta name="twitter:card" content="summary_large_image" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <!-- The wordmark's typeface, subset to the letters of "paridhi". -->
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,900&text=paridhi&display=block" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,500..800,0..100;1,9..144,500..800,0..100&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Tiro+Devanagari+Hindi&display=swap" rel="stylesheet">
   </head>
   <body>

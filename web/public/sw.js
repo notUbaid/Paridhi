@@ -1,5 +1,5 @@
 /* Paridhi service worker: Web Push notifications + safe offline app shell (never caches /api/). */
-const SHELL_CACHE = 'paridhi-shell-v1';
+const SHELL_CACHE = 'paridhi-shell-v2';
 const SHELL_URLS = ['/manifest.webmanifest', '/favicon.svg'];
 
 self.addEventListener('install', (event) => {

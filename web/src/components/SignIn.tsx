@@ -6,6 +6,7 @@ import { SurveyPlate } from '../owner/SurveyPlate';
 import { Button } from '../ui/Button';
 import { FormError, TextField } from '../ui/forms';
 import { Wordmark } from '../ui/Wordmark';
+import { useSite } from '../useSite';
 
 type Mode = 'sign-in' | 'sign-up' | 'link';
 
@@ -47,6 +48,7 @@ interface SignInProps {
 }
 
 export function SignIn({ supabase, supabaseUrl, publishableKey }: SignInProps) {
+  const demoOpen = useSite()?.site.switches.demo;
   const [mode, setMode] = useState<Mode>('sign-in');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -225,11 +227,16 @@ export function SignIn({ supabase, supabaseUrl, publishableKey }: SignInProps) {
                     New to Paridhi?{' '}
                     <button type="button" onClick={() => switchMode('sign-up')} className="text-ink underline underline-offset-4 cursor-pointer">
                       Create an account
-                    </button>{' '}
-                    or{' '}
-                    <a href="/demo" className="text-ink underline underline-offset-4">
-                      see the demo
-                    </a>
+                    </button>
+                    {demoOpen && (
+                      <>
+                        {' '}
+                        or{' '}
+                        <a href="/demo" className="text-ink underline underline-offset-4">
+                          see the demo
+                        </a>
+                      </>
+                    )}
                     .
                   </>
                 )}

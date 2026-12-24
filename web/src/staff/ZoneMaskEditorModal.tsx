@@ -22,6 +22,14 @@ const ZONE_COLORS: Record<ZoneType, { stroke: string; fill: string }> = {
   exclude_privacy: { stroke: '#000000', fill: 'rgba(0,0,0,0.88)' }
 };
 
+const ZONE_NAMES: Record<ZoneType, string> = {
+  exclude_privacy: 'Black out for privacy',
+  include_roi: 'Watch this area',
+  boundary_peg: 'Watch this peg closely',
+  entrance_gate: 'Watch this gate closely',
+  exclude_foliage: 'Ignore moving plants'
+};
+
 interface ZoneMaskEditorModalProps {
   camera: CameraRecord;
   initialZones: CameraZone[];
@@ -43,7 +51,7 @@ export function ZoneMaskEditorModal({ camera, initialZones, referenceImageUrl, o
   );
   const [draftPoints, setDraftPoints] = useState<NormalizedPoint[]>([]);
   const [zoneType, setZoneType] = useState<ZoneType>('exclude_privacy');
-  const [zoneName, setZoneName] = useState('Public road mask');
+  const [zoneName, setZoneName] = useState('Public road');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bgImg, setBgImg] = useState<HTMLImageElement | null>(null);
@@ -143,14 +151,14 @@ export function ZoneMaskEditorModal({ camera, initialZones, referenceImageUrl, o
 
   const commitDraft = () => {
     if (draftPoints.length < 3) {
-      setError('Click at least 3 corners on the canvas to close a polygon.');
+      setError('Click at least 3 corners on the picture first.');
       return;
     }
     setError(null);
     setZones((prev) => [
       ...prev,
       {
-        name: zoneName.trim() || zoneType.replace(/_/g, ' '),
+        name: zoneName.trim() || ZONE_NAMES[zoneType],
         zoneType,
         polygon: draftPoints,
         minAreaPct: zoneType === 'boundary_peg' ? 0.5 : 1.5,
@@ -179,16 +187,16 @@ export function ZoneMaskEditorModal({ camera, initialZones, referenceImageUrl, o
       onClose={onClose}
       size="xl"
       icon={<EyeOff className="w-4 h-4 text-ink-soft" />}
-      title={`Zones & DPDP privacy masks · ${camera.id}`}
+      title="Areas to watch or hide"
       footer={
         <>
-          <span className="text-xs text-muted">Black exclusion polygons are masked BEFORE storage or AI inference.</span>
+          <span className="text-xs text-muted">Blacked-out areas are covered before a picture is saved or checked.</span>
           <div className="flex gap-2">
             <Button variant="secondary" size="sm" onClick={onClose}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" disabled={busy} onClick={() => void saveAll()}>
-              {busy ? 'Saving…' : 'Save versioned zones'}
+              {busy ? 'Saving…' : 'Save areas'}
             </Button>
           </div>
         </>
@@ -199,21 +207,22 @@ export function ZoneMaskEditorModal({ camera, initialZones, referenceImageUrl, o
         {zones.some((z) => z.zoneType === 'boundary_peg' || z.zoneType === 'entrance_gate') &&
           !zones.some((z) => z.zoneType === 'include_roi') && (
             <div className="rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-ink-soft">
-              No <span className="font-mono">include_roi</span> polygon drawn — the entire unmasked plot remains monitored, with higher sensitivity inside your peg / gate zones.
+              No area is marked to watch, so the whole picture is watched, with extra care around your pegs and gates.
             </div>
           )}
+        <p className="text-ink-soft">Click the corners of an area on the picture, then add it.</p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-          <TextField label="Zone name" value={zoneName} onChange={(e) => setZoneName(e.target.value)} />
-          <SelectField label="Zone type" value={zoneType} onChange={(e) => setZoneType(e.target.value as ZoneType)}>
-            <option value="exclude_privacy">Privacy mask (DPDP blackout)</option>
-            <option value="include_roi">Include ROI (monitored plot)</option>
-            <option value="boundary_peg">Boundary peg (high sensitivity)</option>
-            <option value="entrance_gate">Entrance gate</option>
-            <option value="exclude_foliage">Ignore swaying foliage</option>
+          <TextField label="Name" value={zoneName} onChange={(e) => setZoneName(e.target.value)} />
+          <SelectField label="What to do there" value={zoneType} onChange={(e) => setZoneType(e.target.value as ZoneType)}>
+            {Object.entries(ZONE_NAMES).map(([value, name]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
           </SelectField>
           <div className="flex gap-2">
             <Button size="sm" variant="secondary" onClick={commitDraft}>
-              Add polygon ({draftPoints.length})
+              Add area ({draftPoints.length} corner{draftPoints.length === 1 ? '' : 's'})
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setDraftPoints([])}>
               Clear
@@ -231,19 +240,18 @@ export function ZoneMaskEditorModal({ camera, initialZones, referenceImageUrl, o
 
         <ul className="divide-y divide-line border border-line rounded-xl overflow-hidden bg-surface">
           {zones.length === 0 ? (
-            <li className="p-3 text-muted text-xs">No zones yet. Click 3+ corners above to add a polygon.</li>
+            <li className="p-3 text-muted text-xs">No areas yet.</li>
           ) : (
             zones.map((z, i) => (
               <li key={`${z.name}-${i}`} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                 <span>
-                  <span className="font-medium text-ink">{z.name}</span> · <span className="font-mono text-muted">{z.zoneType}</span> ·{' '}
-                  {z.polygon.length} vertices
+                  <span className="font-medium text-ink">{z.name}</span> · <span className="text-muted">{ZONE_NAMES[z.zoneType]}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => setZones((prev) => prev.filter((_, j) => j !== i))}
                   className="text-bad hover:opacity-70 cursor-pointer"
-                  title="Remove zone"
+                  aria-label={`Remove ${z.name}`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

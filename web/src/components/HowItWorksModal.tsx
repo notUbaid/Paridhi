@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Camera, HelpCircle, Landmark, Lock, Scale, ShieldCheck, UserCheck } from 'lucide-react';
 import { Modal } from './Modal';
 import { buttonClass } from '../ui/Button';
+import { useSite } from '../useSite';
 
 function Part({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
@@ -16,6 +17,7 @@ function Part({ icon, title, children }: { icon: ReactNode; title: string; child
 }
 
 export function HowItWorksModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const pricing = useSite()?.site.pricing;
   return (
     <Modal
       open={open}
@@ -25,7 +27,7 @@ export function HowItWorksModal({ open, onClose }: { open: boolean; onClose: () 
       title="How Paridhi works"
       footer={
         <>
-          <span className="text-sm text-muted">Proposed pricing: ₹4,999 / month per plot, including the camera.</span>
+          <span className="text-sm text-muted">{pricing && `${pricing.price} ${pricing.per}`}</span>
           <button
             type="button"
             onClick={onClose}

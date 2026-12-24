@@ -173,7 +173,7 @@ python services/device-simulator/device_simulator.py --mode stream --scenario br
                       {isOps && (
                         <>
                           <Button size="sm" variant="secondary" onClick={() => setMaskTarget(row)}>
-                            Zones & DPDP mask
+                            Areas to watch or hide
                           </Button>
                           <Button size="sm" variant="ghost" icon={<KeyRound className="w-3.5 h-3.5" />} onClick={() => void rotate(row.camera.id)}>
                             Rotate key

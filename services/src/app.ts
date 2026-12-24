@@ -4,6 +4,8 @@ import express, { type NextFunction, type Request, type RequestHandler, type Res
 import { addDays, CLOCK_SKEW_WARN_MS, getCaveatStatus, getPropertyAlerts, getPropertyStatus } from '../../shared/domain.js';
 import type { DocumentCategory, Dossier, EvidenceRecord, HealthResponse, PropertyDocument, PropertyMemberRole, PropertyRecord, Viewer } from '../../shared/types.js';
 import { createDeviceRouter, createOwnerCameraRouter, createStaffCameraRouter, createWebhookRouter, type CameraRouterDeps } from './cameras.js';
+import { CHECK_EVERY_MS, CameraLinks } from './admin/cameraLinks.js';
+import { createAdminRouter } from './admin/router.js';
 import type { AppConfig } from './config.js';
 import { istDateString } from './cameraStore.js';
 import { buildPropertyHealthDigest } from './workers/digestWorker.js';
@@ -20,6 +22,7 @@ import {
 } from './http.js';
 import { readPlotRequest } from './plotRequests.js';
 import { SlidingWindowRateLimiter, rateLimitMiddleware } from './rateLimit.js';
+import { SiteSettings } from './site.js';
 import { createStaffRouter, staffScopeOf } from './staff.js';
 import { MemoryObjectStorage } from './storage.js';
 import { ALL, type Scope, type Store, type UpdateContext } from './store.js';
@@ -40,6 +43,8 @@ type IncidentType = (typeof INCIDENT_TYPES)[number];
 export interface CreateAppOptions {
   /** Directory with the built web client to serve for non-API routes (standalone server only). */
   staticDir?: string;
+  /** Check cameras that are connected by address every few minutes (standalone server only). */
+  checkCameras?: boolean;
 }
 
 /** The signed-in viewer. Only call this behind `requireSignIn`. */
@@ -57,6 +62,8 @@ interface OwnerRouteDeps {
   appBaseUrl?: string;
   /** The sample-data demo: everyone sees every sample plot, and a few extra demo actions exist. */
   demo: boolean;
+  /** The admin panel: every plot, with everything its owner can do. */
+  admin?: boolean;
 }
 
 const DOC_CATEGORIES: DocumentCategory[] = [
@@ -77,11 +84,11 @@ const MAX_DOC_BYTES = 20 * 1024 * 1024;
 
 /**
  * What an owner can do with their plots. Mounted twice: at /api/demo on the sample plots for
- * everyone, and at /api for signed-in owners on their own plots.
+ * everyone, and at /api for signed-in owners on their own plots. The admin panel mounts it too.
  */
-function createOwnerRouter({ store, cameraStore, storage, signer, now, addActivity, appBaseUrl = 'http://localhost:4000', demo }: OwnerRouteDeps): Router {
+function createOwnerRouter({ store, cameraStore, storage, signer, now, addActivity, appBaseUrl = 'http://localhost:4000', demo, admin = false }: OwnerRouteDeps): Router {
   const router = express.Router();
-  const scopeOf = (res: Response): Scope => (demo ? ALL : { kind: 'owner', userId: viewerOf(res).userId! });
+  const scopeOf = (res: Response): Scope => (demo || admin ? ALL : { kind: 'owner', userId: viewerOf(res).userId! });
 
   async function update<T>(
     id: string,
@@ -289,6 +296,7 @@ function createOwnerRouter({ store, cameraStore, storage, signer, now, addActivi
   // Co-owner / family delegates & expiring dossier share links (Track F9).
   if (!demo) {
     const assertPrimaryOwner = async (propertyId: string, viewer: Viewer) => {
+      if (admin) return;
       if (!viewer.userId || !(await store.isPrimaryOwner(propertyId, viewer.userId))) {
         throw new HttpError(403, 'Only the primary plot owner can manage access and share links');
       }
@@ -652,6 +660,9 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}) {
   });
   const limiter = new SlidingWindowRateLimiter();
   const storage = config.storage ?? new MemoryObjectStorage();
+  const site = new SiteSettings(config.siteStore ?? null);
+  // Without a database the admin panel works on the sample plots, on your own computer only.
+  const practice = config.admin && !store && demo ? demo : null;
 
   // Mount HMAC-verified raw-body webhooks BEFORE global express.json() so raw bytes stay intact.
   if (store && config.cameraStore) {
@@ -683,10 +694,10 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}) {
 
   /* ---------- Public ---------- */
 
-  api.get('/health', (_req, res) => {
+  api.get('/health', handle(async (_req, res) => {
     const body: HealthResponse = {
       status: 'ok',
-      demo: demo !== null,
+      demo: demo !== null && (await site.get()).switches.demo,
       accounts: store !== null,
       deviceIngestEnabled: store !== null && config.deviceToken !== null,
       cameraScreeningEnabled: store !== null && !!config.cameraStore,
@@ -694,10 +705,18 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}) {
       auth: auth
         ? { required: true, supabaseUrl: auth.supabaseUrl, publishableKey: auth.publishableKey }
         : { required: false },
-      contact: config.contact
+      contact: await site.contact(config.contact)
     };
     res.json(body);
-  });
+  }));
+
+  // The website's words, prices and switches.
+  api.get(
+    '/site',
+    handle(async (_req, res) => {
+      res.json({ site: await site.get(), contact: await site.contact(config.contact) });
+    })
+  );
 
   api.get('/evidence/public-key', (_req, res) => {
     res.json({
@@ -718,9 +737,11 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}) {
         res.status(201).json({ received: true });
         return;
       }
+      const { switches, book } = await site.get();
+      if (!switches.bookings) throw new HttpError(403, book.closedMessage);
       const request = readPlotRequest(req.body);
       try {
-        await (store ?? config.plotRequests).addPlotRequest({ ...request, source: 'website', userId: null });
+        await (store ?? practice ?? config.plotRequests).addPlotRequest({ ...request, source: 'website', userId: null });
       } catch (error) {
         console.error('[paridhi] Could not save a plot request', error);
         throw new HttpError(502, 'We could not save your request just now. Please try again in a few minutes.');
@@ -901,6 +922,9 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}) {
   /* ---------- The demo: sample plots, open to everyone ---------- */
 
   if (demo) {
+    api.use('/demo', (_req, _res, next) => {
+      site.get().then(({ switches }) => next(switches.demo ? undefined : new HttpError(404, 'The demo is closed at the moment.')), next);
+    });
     api.use('/demo', createOwnerRouter({ store: demo, cameraStore: config.demoCameras, signer, now, addActivity, demo: true }));
     if (config.demoCameras) {
       api.use(
@@ -940,6 +964,43 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}) {
       rateLimiter: limiter
     };
     api.use('/devices', createDeviceRouter(camDeps));
+  }
+
+  /* ---------- The private admin panel ---------- */
+
+  const adminStore = store ?? practice;
+  const adminCameras = store ? config.cameraStore : config.demoCameras;
+  if (config.admin && adminStore && adminCameras) {
+    const appBaseUrl = config.appBaseUrl ?? 'http://localhost:4000';
+    const shared = { store: adminStore, cameraStore: adminCameras, storage, signer, now, addActivity, appBaseUrl };
+    const camDeps: CameraRouterDeps = { ...shared, opsAlertEmail: config.opsAlertEmail, opsWebhookUrl: config.opsWebhookUrl, rateLimiter: limiter };
+    const links = config.cameraLinks ? new CameraLinks({ ...config.cameraLinks, cameraStore: adminCameras, storage }) : null;
+    api.use(
+      '/admin',
+      createAdminRouter({
+        admin: config.admin,
+        mode: store ? 'live' : 'practice',
+        store: adminStore,
+        cameraStore: adminCameras,
+        storage,
+        site,
+        links,
+        now,
+        addActivity,
+        staffRoutes: [createStaffRouter(shared), createStaffCameraRouter(camDeps)],
+        ownerRoutes: createOwnerRouter({ ...shared, demo: false, admin: true }),
+        ownerCameraRoutes: createOwnerCameraRouter(camDeps, false)
+      })
+    );
+    if (links && options.checkCameras) {
+      const timer = setInterval(() => {
+        links.checkAll(now).catch((error: unknown) => console.error('[paridhi] Camera checks failed', error instanceof Error ? error.message : error));
+      }, CHECK_EVERY_MS);
+      timer.unref();
+    }
+  } else {
+    // The same answer as a panel nobody is signed in to, so nobody can tell whether there is one.
+    api.use('/admin', (_req, _res, next) => next(new HttpError(404, 'Not found')));
   }
 
   /* ---------- Customer accounts ---------- */
@@ -1075,8 +1136,14 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}) {
   if (options.staticDir) {
     const indexHtml = path.join(options.staticDir, 'index.html');
     app.use(express.static(options.staticDir));
+    // A missing file is missing. Sending the page instead would hide that an open page is out of date.
+    app.use('/assets', (_req, res) => {
+      res.status(404).type('txt').send('Not found');
+    });
     app.get('*', (req, res) => {
-      if (/^\/(staff|app|share)(\/|$)/.test(req.path)) res.set('X-Robots-Tag', 'noindex, nofollow');
+      if (/^\/(staff|app|share|preview)(\/|$)/.test(req.path)) res.set('X-Robots-Tag', 'noindex, nofollow');
+      // The admin panel shows the website in a frame while it is being edited. Other sites still can't.
+      if (req.path === '/preview') res.set('X-Frame-Options', 'SAMEORIGIN');
       res.sendFile(indexHtml);
     });
   }

@@ -16,6 +16,7 @@ import type {
   InspectionVisit,
   PropertyRecord,
   StaffMember,
+  StaffProperty,
   StaffRole,
   UploadedPhoto,
   Viewer
@@ -93,6 +94,83 @@ const slug = (text: string) =>
     .replace(/^-|-$/g, '')
     .slice(0, 40) || 'plot';
 
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/** The details of a plot that can be typed in and edited, checked. `existing` pegs keep their ids, which photos refer to. */
+export function readPlotDetails(input: unknown, existing?: BoundaryPeg[]) {
+  const body = (input ?? {}) as Record<string, unknown>;
+  const ownerInput = body.owner as Record<string, unknown> | undefined;
+  const locationInput = body.location as Record<string, unknown> | undefined;
+  const revenueInput = body.revenue as Record<string, unknown> | undefined;
+  const legalInput = body.legal as Record<string, unknown> | undefined;
+  if (!ownerInput || !locationInput || !revenueInput || !legalInput) {
+    throw new HttpError(400, '"owner", "location", "revenue" and "legal" are required');
+  }
+
+  const ownerEmail = requireText(body, 'ownerEmail', 200).toLowerCase();
+  if (!EMAIL.test(ownerEmail)) throw new HttpError(400, '"ownerEmail" is not an email address');
+  const timeZone = requireText(ownerInput, 'timeZone', 60);
+  if (!isValidTimeZone(timeZone)) throw new HttpError(400, '"owner.timeZone" is not a known time zone');
+  const state = requireText(locationInput, 'state', 40) as IndianState;
+  if (!INDIAN_STATES.includes(state)) throw new HttpError(400, `"location.state" must be one of ${INDIAN_STATES.join(', ')}`);
+
+  const corners = existing ?? PEG_CORNERS.map((corner, i) => ({ id: `P${i + 1}`, corner }));
+  const pegInput = locationInput.pegs;
+  if (!Array.isArray(pegInput) || pegInput.length !== corners.length) {
+    throw new HttpError(400, `"location.pegs" must list the ${corners.length === 4 ? 'four' : corners.length} corner pegs: ${corners.map((c) => c.corner).join(', ')}`);
+  }
+  const pegs: BoundaryPeg[] = pegInput.map((peg, i) => ({
+    id: corners[i].id,
+    corner: corners[i].corner,
+    position: {
+      lat: readNumber((peg as Record<string, unknown>)?.lat, `pegs[${i}].lat`, { min: 6, max: 37 }),
+      lng: readNumber((peg as Record<string, unknown>)?.lng, `pegs[${i}].lng`, { min: 68, max: 98 })
+    }
+  }));
+  const areaAcres = polygonAreaAcres(pegs);
+  if (areaAcres <= 0.001) throw new HttpError(400, 'The four pegs do not enclose an area');
+  const boundaries = (locationInput.boundaries ?? {}) as Record<string, unknown>;
+  const side = (name: string) => readText(boundaries, name, { max: 120 }) ?? '';
+
+  return {
+    name: requireText(body, 'name'),
+    surveyNumber: requireText(body, 'surveyNumber', 60),
+    plotSizeDisplay: readText(body, 'plotSizeDisplay', { max: 80 }) ?? `${areaAcres.toFixed(3)} acres`,
+    areaAcres: Number(areaAcres.toFixed(4)),
+    marketValuationINR: readNumber(body.marketValuationINR ?? 0, 'marketValuationINR', { min: 0, max: 1e12 }),
+    location: {
+      village: requireText(locationInput, 'village'),
+      mandalTaluk: requireText(locationInput, 'mandalTaluk'),
+      district: requireText(locationInput, 'district'),
+      state,
+      cityNear: readText(locationInput, 'cityNear', { max: 120 }) ?? '',
+      center: centerOf(pegs),
+      boundaryPegs: pegs,
+      boundaries: { north: side('north'), east: side('east'), south: side('south'), west: side('west') }
+    },
+    owner: {
+      name: requireText(ownerInput, 'name'),
+      overseasCity: requireText(ownerInput, 'overseasCity'),
+      overseasCountry: requireText(ownerInput, 'overseasCountry'),
+      timeZone,
+      email: ownerEmail,
+      phone: readText(ownerInput, 'phone', { max: 40 }) ?? ''
+    },
+    revenue: {
+      portalName: requireText(revenueInput, 'portalName'),
+      portalUrl: readHttpsUrl(revenueInput, 'portalUrl'),
+      surveyNumber: requireText(revenueInput, 'surveyNumber', 60),
+      accountLabel: requireText(revenueInput, 'accountLabel', 40),
+      accountNumber: requireText(revenueInput, 'accountNumber', 60),
+      recordedOwner: requireText(revenueInput, 'recordedOwner', 200),
+      recordStatus: readText(revenueInput, 'recordStatus', { max: 200 }) ?? '',
+      propertyTaxStatus: readText(revenueInput, 'propertyTaxStatus', { max: 200 }) ?? '',
+      encumbranceStatus: readText(revenueInput, 'encumbranceStatus', { max: 200 }) ?? ''
+    },
+    courts: readText(legalInput, 'courts', { max: 200 }) ?? ''
+  };
+}
+
 export function createStaffRouter({ store, cameraStore, storage, signer, now, addActivity, appBaseUrl = 'http://localhost:4000' }: StaffRouterDeps) {
   const router = express.Router();
 
@@ -152,78 +230,18 @@ export function createStaffRouter({ store, cameraStore, storage, signer, now, ad
     handle(async (req, res) => {
       allow(res, 'ops');
       const body = req.body as Record<string, unknown>;
-      const ownerInput = body.owner as Record<string, unknown> | undefined;
-      const locationInput = body.location as Record<string, unknown> | undefined;
-      const revenueInput = body.revenue as Record<string, unknown> | undefined;
-      const legalInput = body.legal as Record<string, unknown> | undefined;
-      if (!ownerInput || !locationInput || !revenueInput || !legalInput) {
-        throw new HttpError(400, '"owner", "location", "revenue" and "legal" are required');
-      }
-
-      const ownerEmail = requireText(body, 'ownerEmail', 200).toLowerCase();
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(ownerEmail)) throw new HttpError(400, '"ownerEmail" is not an email address');
-      const ownerUserId = await store.findUserIdByEmail(ownerEmail);
+      const { revenue, courts, ...details } = readPlotDetails(body);
+      const ownerUserId = await store.findUserIdByEmail(details.owner.email);
       if (!ownerUserId) {
-        throw new HttpError(400, 'No account with that email. Add the owner in Supabase Authentication first.');
+        throw new HttpError(400, 'No account with that email. The owner needs to create one first.');
       }
-
-      const timeZone = requireText(ownerInput, 'timeZone', 60);
-      if (!isValidTimeZone(timeZone)) throw new HttpError(400, '"owner.timeZone" is not a known time zone');
-
-      const state = requireText(locationInput, 'state', 40) as IndianState;
-      if (!INDIAN_STATES.includes(state)) throw new HttpError(400, `"location.state" must be one of ${INDIAN_STATES.join(', ')}`);
-
-      const pegInput = locationInput.pegs;
-      if (!Array.isArray(pegInput) || pegInput.length !== 4) {
-        throw new HttpError(400, '"location.pegs" must list the four corner pegs: NE, SE, SW, NW');
-      }
-      const pegs: BoundaryPeg[] = pegInput.map((peg, i) => ({
-        id: `P${i + 1}`,
-        corner: PEG_CORNERS[i],
-        position: {
-          lat: readNumber((peg as Record<string, unknown>)?.lat, `pegs[${i}].lat`, { min: 6, max: 37 }),
-          lng: readNumber((peg as Record<string, unknown>)?.lng, `pegs[${i}].lng`, { min: 68, max: 98 })
-        }
-      }));
-      const areaAcres = polygonAreaAcres(pegs);
-      if (areaAcres <= 0.001) throw new HttpError(400, 'The four pegs do not enclose an area');
-
-      const boundaries = (locationInput.boundaries ?? {}) as Record<string, unknown>;
       const inspector = await staffMember(readNullableId(body, 'inspectorUserId'), 'inspector');
       const advocate = await staffMember(readNullableId(body, 'advocateUserId'), 'advocate');
       const firstVisitDue = readDate(body.firstVisitDue ?? addDays(now().toISOString(), 7), 'firstVisitDue');
 
-      const name = requireText(body, 'name');
       const property: PropertyRecord = {
-        id: `prop-${slug(name)}-${crypto.randomBytes(3).toString('hex')}`,
-        name,
-        surveyNumber: requireText(body, 'surveyNumber', 60),
-        plotSizeDisplay: readText(body, 'plotSizeDisplay', { max: 80 }) ?? `${areaAcres.toFixed(3)} acres`,
-        areaAcres: Number(areaAcres.toFixed(4)),
-        marketValuationINR: readNumber(body.marketValuationINR ?? 0, 'marketValuationINR', { min: 0, max: 1e12 }),
-        location: {
-          village: requireText(locationInput, 'village'),
-          mandalTaluk: requireText(locationInput, 'mandalTaluk'),
-          district: requireText(locationInput, 'district'),
-          state,
-          cityNear: readText(locationInput, 'cityNear', { max: 120 }) ?? '',
-          center: centerOf(pegs),
-          boundaryPegs: pegs,
-          boundaries: {
-            north: readText(boundaries, 'north', { max: 120 }) ?? '',
-            east: readText(boundaries, 'east', { max: 120 }) ?? '',
-            south: readText(boundaries, 'south', { max: 120 }) ?? '',
-            west: readText(boundaries, 'west', { max: 120 }) ?? ''
-          }
-        },
-        owner: {
-          name: requireText(ownerInput, 'name'),
-          overseasCity: requireText(ownerInput, 'overseasCity'),
-          overseasCountry: requireText(ownerInput, 'overseasCountry'),
-          timeZone,
-          email: ownerEmail,
-          phone: readText(ownerInput, 'phone', { max: 40 }) ?? ''
-        },
+        id: `prop-${slug(details.name)}-${crypto.randomBytes(3).toString('hex')}`,
+        ...details,
         camera: null,
         inspection: {
           inspectorName: inspector?.displayName ?? 'Not assigned',
@@ -232,23 +250,11 @@ export function createStaffRouter({ store, cameraStore, storage, signer, now, ad
           onDemandRequest: null,
           latestVisit: null
         },
-        revenue: {
-          portalName: requireText(revenueInput, 'portalName'),
-          portalUrl: readHttpsUrl(revenueInput, 'portalUrl'),
-          surveyNumber: requireText(revenueInput, 'surveyNumber', 60),
-          accountLabel: requireText(revenueInput, 'accountLabel', 40),
-          accountNumber: requireText(revenueInput, 'accountNumber', 60),
-          recordedOwner: requireText(revenueInput, 'recordedOwner', 200),
-          recordStatus: readText(revenueInput, 'recordStatus', { max: 200 }) ?? '',
-          flaggedMutations: [],
-          lastCheckedAt: null,
-          propertyTaxStatus: readText(revenueInput, 'propertyTaxStatus', { max: 200 }) ?? '',
-          encumbranceStatus: readText(revenueInput, 'encumbranceStatus', { max: 200 }) ?? ''
-        },
+        revenue: { ...revenue, flaggedMutations: [], lastCheckedAt: null },
         legal: {
           advocateName: advocate?.displayName ?? 'Not assigned',
           enrolmentNumber: advocate?.staffCode ?? '',
-          courts: readText(legalInput, 'courts', { max: 200 }) ?? '',
+          courts,
           caveat: null,
           renewalRequestedAt: null
         },
@@ -605,6 +611,31 @@ export function createStaffRouter({ store, cameraStore, storage, signer, now, ad
 
   /* ---------- Team (ops) ---------- */
 
+  /** Owners see by name who looks after their plot, so a renamed or removed person is updated on their plots too. */
+  async function updateTheirPlots(res: Response, plots: StaffProperty[], userId: string, member: StaffMember | null) {
+    const inspector = member?.role === 'inspector' ? member : null;
+    const advocate = member?.role === 'advocate' ? member : null;
+    for (const { property, inspectorUserId, advocateUserId } of plots) {
+      const inspects = inspectorUserId === userId;
+      const advises = advocateUserId === userId;
+      if (!inspects && !advises) continue;
+      await store.updateProperty(property.id, staffScopeOf(viewerOf(res)), (p, ctx) => {
+        if (inspects) {
+          p.inspection.inspectorName = inspector?.displayName ?? 'Not assigned';
+          p.inspection.inspectorId = inspector?.staffCode ?? '';
+        }
+        if (advises) {
+          p.legal.advocateName = advocate?.displayName ?? 'Not assigned';
+          p.legal.enrolmentNumber = advocate?.staffCode ?? '';
+        }
+        ctx.setAssignments({
+          inspectorUserId: inspects ? (inspector?.userId ?? null) : inspectorUserId,
+          advocateUserId: advises ? (advocate?.userId ?? null) : advocateUserId
+        });
+      });
+    }
+  }
+
   router.get(
     '/team',
     handle(async (_req, res) => {
@@ -626,10 +657,11 @@ export function createStaffRouter({ store, cameraStore, storage, signer, now, ad
           displayName: requireText(req.body, 'displayName'),
           staffCode: readText(req.body, 'staffCode', { max: 40 }) ?? ''
         });
+        await updateTheirPlots(res, await store.listStaffProperties(staffScopeOf(viewerOf(res))), member.userId, member);
         res.status(201).json({ member });
       } catch (error) {
         if (error instanceof UnknownUserError) {
-          throw new HttpError(400, 'No account with that email. Add the person in Supabase Authentication first.');
+          throw new HttpError(400, 'No account with that email. They need to create one first.');
         }
         throw error;
       }
@@ -641,7 +673,10 @@ export function createStaffRouter({ store, cameraStore, storage, signer, now, ad
     handle(async (req, res) => {
       allow(res, 'ops');
       if (req.params.userId === viewerOf(res).userId) throw new HttpError(400, 'You cannot remove your own staff access');
-      if (!(await store.removeStaff(String(req.params.userId)))) throw new HttpError(404, 'Staff member not found');
+      const userId = String(req.params.userId);
+      const plots = await store.listStaffProperties(staffScopeOf(viewerOf(res)));
+      if (!(await store.removeStaff(userId))) throw new HttpError(404, 'Staff member not found');
+      await updateTheirPlots(res, plots, userId, null);
       res.status(204).end();
     })
   );

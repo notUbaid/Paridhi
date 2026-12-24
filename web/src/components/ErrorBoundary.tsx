@@ -31,7 +31,7 @@ export class ErrorBoundary extends Component<Props, State> {
             <AlertTriangle className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-ink">Something went wrong showing this plot</h2>
+            <h2 className="text-base font-bold text-ink">Something went wrong showing this page</h2>
             <p className="text-sm text-muted mt-1">Your data is safe on the server. Reloading usually fixes this.</p>
             <div className="mt-3 p-2 bg-paper rounded-lg border border-line font-mono text-xs text-muted truncate text-left">
               {this.state.error.message}
